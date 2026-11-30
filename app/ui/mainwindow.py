@@ -167,10 +167,13 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _lock_now(self):
         from .login import LoginDialog
+        # Stop the idle timer so it can't fire a second lock dialog on top of
+        # this one while the user is typing the password.
+        if hasattr(self, "_idle_timer"):
+            self._idle_timer.stop()
         self.hide()
         dlg = LoginDialog(self)
         if dlg.exec() == QtWidgets.QDialog.Accepted and dlg.result_key:
-            # Re-open DB with fresh key (same key in practice)
             db = database.current()
             db.close()
             new_db = database.DB(dlg.result_key.hex())

@@ -57,10 +57,16 @@ class SalesReceiptsPage(QtWidgets.QWidget):
     def __init__(self, main):
         super().__init__()
         self.main = main
+        # Pre-declare combo attributes so _reload_combos() can be called
+        # before the receipt tab has been built without crashing.
+        self.s_company = self.s_party = None
+        self.r_company = self.r_party = None
         tabs = QtWidgets.QTabWidget()
         tabs.addTab(self._build_sales_tab(), "Sales Entry")
         tabs.addTab(self._build_receipt_tab(), "Money Received (Receipt)")
         v = QtWidgets.QVBoxLayout(self); v.addWidget(tabs)
+        # Populate both tabs' combos once, after both are constructed.
+        self._reload_combos()
 
     # ---------- Sales ----------
     def _build_sales_tab(self):
@@ -91,21 +97,21 @@ class SalesReceiptsPage(QtWidgets.QWidget):
 
         save = QtWidgets.QPushButton("Save Sale (Ctrl+S)"); save.setShortcut("Ctrl+S"); save.clicked.connect(self._save_sale)
         f.addRow(save)
-        self._reload_combos()
         return w
 
     def _reload_combos(self):
+        """Idempotent: refresh company + party combos for whichever tabs exist."""
         db = database.current()
-        for cb, sql in [
-            (self.s_company, "SELECT company_id, short_code FROM companies WHERE is_active=1"),
-            (self.r_company, "SELECT company_id, short_code FROM companies WHERE is_active=1"),
-        ]:
+        companies = db.fetchall("SELECT company_id, short_code FROM companies WHERE is_active=1")
+        parties   = db.fetchall("SELECT party_id, party_name FROM parties ORDER BY party_name")
+        for attr in ("s_company", "r_company"):
+            cb = getattr(self, attr, None)
             if cb is None: continue
             cb.clear()
-            for r in db.fetchall(sql):
+            for r in companies:
                 cb.addItem(r["short_code"], r["company_id"])
-        parties = db.fetchall("SELECT party_id, party_name FROM parties ORDER BY party_name")
-        for cb in (self.s_party, self.r_party):
+        for attr in ("s_party", "r_party"):
+            cb = getattr(self, attr, None)
             if cb is None: continue
             cb.clear()
             for r in parties:

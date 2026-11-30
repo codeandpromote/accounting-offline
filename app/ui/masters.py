@@ -353,11 +353,28 @@ class MastersPage(QtWidgets.QWidget):
         if len(new) < 8:
             QtWidgets.QMessageBox.warning(self, "Weak", "New password must be >= 8 chars."); return
         cfg = security.read_config()
+        # The DB-encryption key is derived from the password itself, so we
+        # MUST re-encrypt the database with a fresh key before updating the
+        # stored password hash.  Otherwise the next login derives a brand-new
+        # key that will not decrypt the existing DB.
+        new_key = security.derive_key(new, bytes.fromhex(cfg["db_salt"]), cfg["volume_serial"])
+        try:
+            # SQLCipher: in-place re-encryption of the whole DB.
+            database.current().execute(f"PRAGMA rekey = \"x'{new_key.hex()}'\"")
+        except Exception as e:
+            QtWidgets.QMessageBox.critical(self, "Rekey failed",
+                                           f"Database rekey failed: {e}"); return
         cfg["pw_hash"] = security.hash_password(new, bytes.fromhex(cfg["pw_salt"]))
         security.write_config(cfg)
+        # Rewrap the PIN-wrap key against the new DB key, if a PIN is supplied
+        # or a quick-unlock PIN is already set.
         if pin and 4 <= len(pin) <= 8:
             security.enable_pin_quick_unlock(new, pin)
-        QtWidgets.QMessageBox.information(self, "Updated", "Password changed. Use new password next time.")
+        database.current().log("ADMIN", "CHANGE_PASSWORD", "security", "", {})
+        QtWidgets.QMessageBox.information(self, "Updated",
+                                          "Password changed. Database re-encrypted. "
+                                          "Use the new password from next launch.")
+        self.old_pw.clear(); self.new_pw.clear(); self.new_pin.clear()
 
     def _backup(self):
         from cryptography.hazmat.primitives.ciphers.aead import AESGCM

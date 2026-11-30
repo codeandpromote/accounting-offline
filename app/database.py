@@ -211,18 +211,21 @@ class DB:
 
     # ---------- helpers ----------
 
-    def execute(self, sql: str, params: Iterable[Any] = ()) -> sqlite3.Cursor:
+    def execute(self, sql: str, params: Any = ()) -> sqlite3.Cursor:
+        """Execute SQL with either positional (tuple/list) OR named (dict)
+        parameters.  Passing them through unchanged is important: tuple(dict)
+        yields the keys, silently corrupting every ":name" query."""
         assert self.conn is not None
-        return self.conn.execute(sql, tuple(params))
+        return self.conn.execute(sql, params)
 
     def executemany(self, sql: str, seq) -> None:
         assert self.conn is not None
         self.conn.executemany(sql, seq)
 
-    def fetchall(self, sql: str, params: Iterable[Any] = ()) -> list[sqlite3.Row]:
+    def fetchall(self, sql: str, params: Any = ()) -> list:
         return list(self.execute(sql, params).fetchall())
 
-    def fetchone(self, sql: str, params: Iterable[Any] = ()) -> Optional[sqlite3.Row]:
+    def fetchone(self, sql: str, params: Any = ()):
         return self.execute(sql, params).fetchone()
 
     @contextmanager
