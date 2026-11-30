@@ -1,8 +1,11 @@
-PySide6==6.7.2
-sqlcipher3-binary==0.5.3
-openpyxl==3.1.5
-reportlab==4.2.5
-argon2-cffi==23.1.0
-cryptography==43.0.1
-pyinstaller==6.10.0
-python-dateutil==2.9.0
+# Windows build pins (Python 3.11 / 3.12).
+# sqlcipher3-wheels is a community fork that ships prebuilt Windows wheels;
+# its import name is still `sqlcipher3`, so no code changes are needed.
+PySide6>=6.7.0,<6.9
+sqlcipher3-wheels>=0.5.7
+openpyxl>=3.1.5
+reportlab>=4.2.5
+argon2-cffi>=23.1.0
+cryptography>=43.0.0
+pyinstaller>=6.10.0
+python-dateutil>=2.9.0

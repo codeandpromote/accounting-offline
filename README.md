@@ -60,8 +60,9 @@ Windows 11 dev VM. Inside the VM, run `build_exe.bat` as in 2.a.
 
 ## 4. Security notes
 
-- Encryption: SQLCipher AES-256, 64 000 KDF iterations at the DB layer plus
-  Argon2id (`t=3, m=64 MiB, p=2`) for password → key derivation.
+- Encryption: SQLCipher AES-256 (via `sqlcipher3-wheels`, the community fork
+  that ships prebuilt Windows wheels), 64 000 KDF iterations at the DB layer
+  plus Argon2id (`t=3, m=64 MiB, p=2`) for password → key derivation.
 - The key is derived from `password` + `USB_volume_serial` + per-drive salt;
   moving files alone cannot unlock the DB.
 - Quick-unlock PIN wraps the DB key with an Argon2id-stretched XOR; the PIN
