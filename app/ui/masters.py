@@ -1,0 +1,418 @@
+"""Masters: Companies / Parties / Bank Accounts / Security & Backup / Audit."""
+from __future__ import annotations
+import json, os, time
+from PySide6 import QtCore, QtGui, QtWidgets
+
+from .. import database, security, paths
+
+
+class _TableAdmin(QtWidgets.QWidget):
+    """Reusable CRUD mini-admin for a list of columns."""
+    def __init__(self, title, columns, select_sql, insert_sql, update_sql,
+                 form_builder, extract_values, on_row_select=None):
+        super().__init__()
+        self.columns = columns
+        self.select_sql = select_sql
+        self.insert_sql = insert_sql
+        self.update_sql = update_sql
+        self.form_builder = form_builder
+        self.extract_values = extract_values
+        self.on_row_select = on_row_select
+
+        layout = QtWidgets.QVBoxLayout(self)
+        layout.addWidget(QtWidgets.QLabel(f"<h3>{title}</h3>"))
+
+        self.tbl = QtWidgets.QTableWidget(0, len(columns))
+        self.tbl.setHorizontalHeaderLabels([c[1] for c in columns])
+        self.tbl.horizontalHeader().setStretchLastSection(True)
+        self.tbl.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
+        self.tbl.cellClicked.connect(self._on_select)
+        layout.addWidget(self.tbl, 2)
+
+        self.form_box = QtWidgets.QGroupBox("Add / Edit")
+        self.form_layout = QtWidgets.QFormLayout(self.form_box)
+        self.widgets = {}
+        self.form_builder(self.form_layout, self.widgets)
+        layout.addWidget(self.form_box, 1)
+
+        btns = QtWidgets.QHBoxLayout()
+        self.btn_new = QtWidgets.QPushButton("New / Clear"); self.btn_new.clicked.connect(self._clear)
+        self.btn_save = QtWidgets.QPushButton("Save"); self.btn_save.clicked.connect(self._save)
+        btns.addStretch(1); btns.addWidget(self.btn_new); btns.addWidget(self.btn_save)
+        layout.addLayout(btns)
+
+        self._current_id = None
+        self.reload()
+
+    def reload(self):
+        db = database.current()
+        rows = db.fetchall(self.select_sql)
+        self.tbl.setRowCount(0)
+        for r in rows:
+            i = self.tbl.rowCount(); self.tbl.insertRow(i)
+            for j, (col_name, _) in enumerate(self.columns):
+                val = r[col_name] if col_name in r.keys() else ""
+                self.tbl.setItem(i, j, QtWidgets.QTableWidgetItem(str(val) if val is not None else ""))
+            self.tbl.item(i, 0).setData(QtCore.Qt.UserRole, r[self.columns[0][0]])
+
+    def _on_select(self, row, _col):
+        _id = self.tbl.item(row, 0).data(QtCore.Qt.UserRole)
+        self._current_id = _id
+        if self.on_row_select:
+            self.on_row_select(_id, self.widgets)
+
+    def _clear(self):
+        self._current_id = None
+        for w in self.widgets.values():
+            if isinstance(w, QtWidgets.QLineEdit): w.clear()
+            elif isinstance(w, QtWidgets.QComboBox): w.setCurrentIndex(0)
+            elif isinstance(w, QtWidgets.QDoubleSpinBox): w.setValue(0)
+            elif isinstance(w, QtWidgets.QSpinBox): w.setValue(0)
+            elif isinstance(w, QtWidgets.QDateEdit): w.setDate(QtCore.QDate.currentDate())
+
+    def _save(self):
+        db = database.current()
+        vals = self.extract_values(self.widgets)
+        if self._current_id is None:
+            db.execute(self.insert_sql, tuple(vals))
+        else:
+            db.execute(self.update_sql, tuple(vals) + (self._current_id,))
+        self.reload()
+        self._clear()
+
+
+class MastersPage(QtWidgets.QWidget):
+    def __init__(self, main):
+        super().__init__()
+        self.main = main
+        tabs = QtWidgets.QTabWidget()
+        tabs.addTab(self._companies_tab(), "Companies")
+        tabs.addTab(self._parties_tab(),   "Parties / Vendors")
+        tabs.addTab(self._banks_tab(),     "Bank Accounts")
+        tabs.addTab(self._users_tab(),     "Users / Operator PINs")
+        tabs.addTab(self._security_tab(),  "Security / Backup")
+        tabs.addTab(self._audit_tab(),     "Audit Log")
+        v = QtWidgets.QVBoxLayout(self); v.addWidget(tabs)
+
+    # ---- companies ----
+    def _companies_tab(self):
+        cols = [("company_id","ID"),("short_code","Code"),("legal_name","Legal Name"),
+                ("state_pin","State/Pin"),("gstin","GSTIN"),("fy_start","FY Start"),("fy_end","FY End"),
+                ("opening_cash","Opening Cash")]
+        def build(f, w):
+            w["short_code"] = QtWidgets.QLineEdit()
+            w["legal_name"] = QtWidgets.QLineEdit()
+            w["address"]    = QtWidgets.QLineEdit()
+            w["state_pin"]  = QtWidgets.QLineEdit()
+            w["udyam_no"]   = QtWidgets.QLineEdit()
+            w["cin_no"]     = QtWidgets.QLineEdit()
+            w["gstin"]      = QtWidgets.QLineEdit()
+            w["email"]      = QtWidgets.QLineEdit()
+            w["phone"]      = QtWidgets.QLineEdit()
+            w["fy_start"]   = QtWidgets.QDateEdit(QtCore.QDate(2026,4,1)); w["fy_start"].setDisplayFormat("yyyy-MM-dd")
+            w["fy_end"]     = QtWidgets.QDateEdit(QtCore.QDate(2027,3,31)); w["fy_end"].setDisplayFormat("yyyy-MM-dd")
+            w["opening_cash"] = QtWidgets.QDoubleSpinBox(); w["opening_cash"].setRange(0,1e12); w["opening_cash"].setDecimals(2)
+            for k, label in [("short_code","Short code"),("legal_name","Legal name"),
+                             ("address","Address"),("state_pin","State/Pin"),
+                             ("udyam_no","UDYAM"),("cin_no","CIN"),("gstin","GSTIN"),
+                             ("email","Email"),("phone","Phone"),
+                             ("fy_start","FY start"),("fy_end","FY end"),
+                             ("opening_cash","Opening cash")]:
+                f.addRow(label, w[k])
+        def extract(w):
+            return [w["short_code"].text(), w["legal_name"].text(), w["address"].text(),
+                    w["state_pin"].text(), w["udyam_no"].text(), w["cin_no"].text(),
+                    w["gstin"].text(), w["email"].text(), w["phone"].text(),
+                    w["fy_start"].date().toString("yyyy-MM-dd"),
+                    w["fy_end"].date().toString("yyyy-MM-dd"),
+                    w["opening_cash"].value()]
+        def on_select(cid, w):
+            r = database.current().fetchone("SELECT * FROM companies WHERE company_id=?", (cid,))
+            if not r: return
+            w["short_code"].setText(r["short_code"] or "")
+            w["legal_name"].setText(r["legal_name"] or "")
+            w["address"].setText(r["address"] or "")
+            w["state_pin"].setText(r["state_pin"] or "")
+            w["udyam_no"].setText(r["udyam_no"] or "")
+            w["cin_no"].setText(r["cin_no"] or "")
+            w["gstin"].setText(r["gstin"] or "")
+            w["email"].setText(r["email"] or "")
+            w["phone"].setText(r["phone"] or "")
+            w["opening_cash"].setValue(r["opening_cash"] or 0)
+        return _TableAdmin(
+            "Companies", cols,
+            "SELECT * FROM companies ORDER BY company_id",
+            "INSERT INTO companies(short_code,legal_name,address,state_pin,udyam_no,cin_no,gstin,email,phone,fy_start,fy_end,opening_cash,is_active) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,1)",
+            "UPDATE companies SET short_code=?,legal_name=?,address=?,state_pin=?,udyam_no=?,cin_no=?,gstin=?,email=?,phone=?,fy_start=?,fy_end=?,opening_cash=? WHERE company_id=?",
+            build, extract, on_select)
+
+    # ---- parties ----
+    def _parties_tab(self):
+        cols = [("party_id","ID"),("party_name","Name"),("alias_name","Alias"),
+                ("party_type","Type"),("gstin","GSTIN"),("default_credit_days","Credit days")]
+        def build(f, w):
+            w["party_name"] = QtWidgets.QLineEdit()
+            w["alias_name"] = QtWidgets.QLineEdit()
+            w["party_type"] = QtWidgets.QComboBox(); w["party_type"].addItems(["DEBTOR","VENDOR","BOTH","EXPENSE","RA_OTHER"])
+            w["address"]    = QtWidgets.QLineEdit()
+            w["gstin"]      = QtWidgets.QLineEdit()
+            w["phone"]      = QtWidgets.QLineEdit()
+            w["default_credit_days"] = QtWidgets.QSpinBox(); w["default_credit_days"].setRange(0, 365); w["default_credit_days"].setValue(15)
+            for k, label in [("party_name","Name"),("alias_name","Alias / Care-of"),
+                             ("party_type","Type"),("address","Address"),
+                             ("gstin","GSTIN"),("phone","Phone"),("default_credit_days","Default credit days")]:
+                f.addRow(label, w[k])
+        def extract(w):
+            return [w["party_name"].text(), w["alias_name"].text(), w["party_type"].currentText(),
+                    w["address"].text(), w["gstin"].text(), w["phone"].text(),
+                    w["default_credit_days"].value()]
+        def on_select(pid, w):
+            r = database.current().fetchone("SELECT * FROM parties WHERE party_id=?", (pid,))
+            if not r: return
+            w["party_name"].setText(r["party_name"] or "")
+            w["alias_name"].setText(r["alias_name"] or "")
+            idx = w["party_type"].findText(r["party_type"] or ""); w["party_type"].setCurrentIndex(max(0,idx))
+            w["address"].setText(r["address"] or "")
+            w["gstin"].setText(r["gstin"] or "")
+            w["phone"].setText(r["phone"] or "")
+            w["default_credit_days"].setValue(r["default_credit_days"] or 15)
+        return _TableAdmin(
+            "Parties", cols,
+            "SELECT * FROM parties ORDER BY party_name",
+            "INSERT INTO parties(party_name,alias_name,party_type,address,gstin,phone,default_credit_days,is_active) VALUES(?,?,?,?,?,?,?,1)",
+            "UPDATE parties SET party_name=?,alias_name=?,party_type=?,address=?,gstin=?,phone=?,default_credit_days=? WHERE party_id=?",
+            build, extract, on_select)
+
+    # ---- bank accounts ----
+    def _banks_tab(self):
+        cols = [("account_id","ID"),("short_code","Company"),("account_name","Account"),("mode","Mode"),("opening_balance","Opening")]
+        def build(f, w):
+            w["company_id"] = QtWidgets.QComboBox()
+            for r in database.current().fetchall("SELECT company_id,short_code FROM companies"):
+                w["company_id"].addItem(r["short_code"], r["company_id"])
+            w["account_name"] = QtWidgets.QLineEdit()
+            w["mode"] = QtWidgets.QComboBox(); w["mode"].addItems(["CASH","BANK","CHEQUE","PARTY RTGS"])
+            w["opening_balance"] = QtWidgets.QDoubleSpinBox(); w["opening_balance"].setRange(0,1e12); w["opening_balance"].setDecimals(2)
+            f.addRow("Company", w["company_id"])
+            f.addRow("Account name", w["account_name"])
+            f.addRow("Mode", w["mode"])
+            f.addRow("Opening balance", w["opening_balance"])
+        def extract(w):
+            return [w["company_id"].currentData(), w["account_name"].text(),
+                    w["mode"].currentText(), w["opening_balance"].value()]
+        def on_select(aid, w):
+            r = database.current().fetchone("SELECT * FROM bank_accounts WHERE account_id=?", (aid,))
+            if not r: return
+            idx = w["company_id"].findData(r["company_id"]); w["company_id"].setCurrentIndex(max(0,idx))
+            w["account_name"].setText(r["account_name"] or "")
+            idx = w["mode"].findText(r["mode"] or ""); w["mode"].setCurrentIndex(max(0,idx))
+            w["opening_balance"].setValue(r["opening_balance"] or 0)
+        return _TableAdmin(
+            "Bank / Cash Accounts", cols,
+            "SELECT a.account_id, a.account_name, a.mode, a.opening_balance, c.short_code FROM bank_accounts a LEFT JOIN companies c ON c.company_id=a.company_id ORDER BY a.account_id",
+            "INSERT INTO bank_accounts(company_id,account_name,mode,opening_balance,is_active) VALUES(?,?,?,?,1)",
+            "UPDATE bank_accounts SET company_id=?,account_name=?,mode=?,opening_balance=? WHERE account_id=?",
+            build, extract, on_select)
+
+    # ---- users / operator PINs ----
+    def _users_tab(self):
+        w = QtWidgets.QWidget(); v = QtWidgets.QVBoxLayout(w)
+        v.addWidget(QtWidgets.QLabel("<h3>Users & Operator PINs</h3>"
+                                     "<p>Admin can create operator accounts limited "
+                                     "to data entry. Each operator has their own PIN.</p>"))
+
+        tbl = QtWidgets.QTableWidget(0, 4)
+        tbl.setHorizontalHeaderLabels(["ID", "Username", "Role", "Active"])
+        tbl.horizontalHeader().setStretchLastSection(True)
+        v.addWidget(tbl, 1)
+
+        form = QtWidgets.QGroupBox("Add / Update Operator")
+        f = QtWidgets.QFormLayout(form)
+        username = QtWidgets.QLineEdit()
+        role = QtWidgets.QComboBox(); role.addItems(["ADMIN", "OPERATOR"])
+        pin = QtWidgets.QLineEdit(); pin.setEchoMode(QtWidgets.QLineEdit.Password)
+        pin.setMaxLength(8); pin.setValidator(QtGui.QIntValidator(0, 99999999))
+        active = QtWidgets.QCheckBox(); active.setChecked(True)
+        f.addRow("Username", username)
+        f.addRow("Role", role)
+        f.addRow("Operator PIN (4–8 digits)", pin)
+        f.addRow("Active", active)
+        v.addWidget(form)
+
+        btns = QtWidgets.QHBoxLayout()
+        b_new = QtWidgets.QPushButton("Add User")
+        b_upd = QtWidgets.QPushButton("Update Selected")
+        b_pin = QtWidgets.QPushButton("Reset PIN of Selected")
+        btns.addStretch(1); btns.addWidget(b_new); btns.addWidget(b_upd); btns.addWidget(b_pin)
+        v.addLayout(btns)
+
+        def reload():
+            tbl.setRowCount(0)
+            for r in database.current().fetchall(
+                "SELECT user_id, username, role, is_active FROM users ORDER BY user_id"):
+                i = tbl.rowCount(); tbl.insertRow(i)
+                tbl.setItem(i, 0, QtWidgets.QTableWidgetItem(str(r["user_id"])))
+                tbl.setItem(i, 1, QtWidgets.QTableWidgetItem(r["username"]))
+                tbl.setItem(i, 2, QtWidgets.QTableWidgetItem(r["role"]))
+                tbl.setItem(i, 3, QtWidgets.QTableWidgetItem("Yes" if r["is_active"] else "No"))
+        reload()
+
+        def _hash_pin(pin_text: str) -> str:
+            cfg = security.read_config()
+            if not cfg.get("pin_salt"):
+                QtWidgets.QMessageBox.critical(w, "Error", "App not initialized."); return ""
+            return security.hash_password(pin_text, bytes.fromhex(cfg["pin_salt"]))
+
+        def _selected_id():
+            r = tbl.currentRow()
+            if r < 0: return None
+            return int(tbl.item(r, 0).text())
+
+        def add_user():
+            if not username.text().strip():
+                QtWidgets.QMessageBox.warning(w, "Username", "Enter a username."); return
+            if not (4 <= len(pin.text()) <= 8):
+                QtWidgets.QMessageBox.warning(w, "PIN", "PIN must be 4–8 digits."); return
+            try:
+                database.current().execute(
+                    "INSERT INTO users(username,role,pin_hash,is_active,created_at) VALUES(?,?,?,?,?)",
+                    (username.text().strip(), role.currentText(), _hash_pin(pin.text()),
+                     1 if active.isChecked() else 0, int(time.time())))
+                database.current().log("ADMIN", "CREATE", "user", username.text().strip(), {"role": role.currentText()})
+            except Exception as e:
+                QtWidgets.QMessageBox.critical(w, "Error", str(e)); return
+            reload(); username.clear(); pin.clear()
+
+        def update_user():
+            uid = _selected_id()
+            if uid is None: return
+            database.current().execute(
+                "UPDATE users SET username=?, role=?, is_active=? WHERE user_id=?",
+                (username.text().strip() or tbl.item(tbl.currentRow(), 1).text(),
+                 role.currentText(), 1 if active.isChecked() else 0, uid))
+            database.current().log("ADMIN", "UPDATE", "user", str(uid), {})
+            reload()
+
+        def reset_pin():
+            uid = _selected_id()
+            if uid is None: return
+            if not (4 <= len(pin.text()) <= 8):
+                QtWidgets.QMessageBox.warning(w, "PIN", "Type the new PIN first."); return
+            database.current().execute("UPDATE users SET pin_hash=? WHERE user_id=?",
+                                      (_hash_pin(pin.text()), uid))
+            database.current().log("ADMIN", "UPDATE", "user_pin", str(uid), {})
+            pin.clear()
+            QtWidgets.QMessageBox.information(w, "PIN reset", "Operator PIN updated.")
+
+        b_new.clicked.connect(add_user)
+        b_upd.clicked.connect(update_user)
+        b_pin.clicked.connect(reset_pin)
+        return w
+
+    # ---- security / backup ----
+    def _security_tab(self):
+        w = QtWidgets.QWidget(); v = QtWidgets.QVBoxLayout(w)
+        cfg = security.read_config()
+        info = QtWidgets.QLabel(
+            f"<b>USB binding:</b> <code>{cfg.get('volume_serial','?')}</code><br>"
+            f"<b>Current drive:</b> <code>{security.current_volume_serial()}</code><br>"
+            f"<b>Idle auto-lock:</b> {cfg.get('idle_minutes', 10)} min<br>"
+            f"<b>Encryption:</b> SQLCipher (AES-256) with Argon2id KDF"
+        )
+        info.setTextFormat(QtCore.Qt.RichText)
+        v.addWidget(info)
+
+        # Change password
+        box = QtWidgets.QGroupBox("Change master password / PIN")
+        f = QtWidgets.QFormLayout(box)
+        self.old_pw = QtWidgets.QLineEdit(); self.old_pw.setEchoMode(QtWidgets.QLineEdit.Password)
+        self.new_pw = QtWidgets.QLineEdit(); self.new_pw.setEchoMode(QtWidgets.QLineEdit.Password)
+        self.new_pin = QtWidgets.QLineEdit(); self.new_pin.setEchoMode(QtWidgets.QLineEdit.Password)
+        f.addRow("Current password", self.old_pw)
+        f.addRow("New password",     self.new_pw)
+        f.addRow("New PIN",          self.new_pin)
+        bch = QtWidgets.QPushButton("Change"); bch.clicked.connect(self._change_pw)
+        f.addRow(bch)
+        v.addWidget(box)
+
+        # Backup / restore
+        box2 = QtWidgets.QGroupBox("Backup / Restore (AES-256 encrypted)")
+        h = QtWidgets.QHBoxLayout(box2)
+        bbak = QtWidgets.QPushButton("Backup Now"); bbak.clicked.connect(self._backup)
+        bres = QtWidgets.QPushButton("Restore from file"); bres.clicked.connect(self._restore)
+        h.addWidget(bbak); h.addWidget(bres); h.addStretch(1)
+        v.addWidget(box2)
+
+        v.addStretch(1)
+        return w
+
+    def _change_pw(self):
+        old = self.old_pw.text(); new = self.new_pw.text(); pin = self.new_pin.text()
+        if security.authenticate(old) is None:
+            QtWidgets.QMessageBox.warning(self, "Wrong password", "Current password incorrect."); return
+        if len(new) < 8:
+            QtWidgets.QMessageBox.warning(self, "Weak", "New password must be >= 8 chars."); return
+        cfg = security.read_config()
+        cfg["pw_hash"] = security.hash_password(new, bytes.fromhex(cfg["pw_salt"]))
+        security.write_config(cfg)
+        if pin and 4 <= len(pin) <= 8:
+            security.enable_pin_quick_unlock(new, pin)
+        QtWidgets.QMessageBox.information(self, "Updated", "Password changed. Use new password next time.")
+
+    def _backup(self):
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+        import secrets as _s
+        src = paths.db_path()
+        if not os.path.exists(src):
+            QtWidgets.QMessageBox.warning(self, "No DB", "Database not yet created."); return
+        out = os.path.join(paths.backups_dir(),
+                          time.strftime("accounting-%Y%m%d-%H%M%S.enc"))
+        cfg = security.read_config()
+        key = bytes.fromhex(cfg["db_salt"])[:32].ljust(32, b"\0")
+        aes = AESGCM(key)
+        nonce = _s.token_bytes(12)
+        with open(src, "rb") as f: data = f.read()
+        ct = aes.encrypt(nonce, data, None)
+        with open(out, "wb") as f: f.write(b"PAEB1" + nonce + ct)
+        database.current().log("ADMIN", "BACKUP", "db", out, {"size": len(data)})
+        QtWidgets.QMessageBox.information(self, "Backup", f"Saved: {out}")
+
+    def _restore(self):
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+        src, _ = QtWidgets.QFileDialog.getOpenFileName(self, "Choose backup", paths.backups_dir(), "Backups (*.enc)")
+        if not src: return
+        cfg = security.read_config()
+        key = bytes.fromhex(cfg["db_salt"])[:32].ljust(32, b"\0")
+        aes = AESGCM(key)
+        with open(src, "rb") as f: blob = f.read()
+        if blob[:5] != b"PAEB1":
+            QtWidgets.QMessageBox.critical(self, "Bad backup", "File format not recognized."); return
+        pt = aes.decrypt(blob[5:17], blob[17:], None)
+        # Write to new file, swap on next launch
+        pend = paths.db_path() + ".restore"
+        with open(pend, "wb") as f: f.write(pt)
+        QtWidgets.QMessageBox.information(self, "Restored", "Backup decrypted to "
+                                          f"{pend}. Quit and replace accounting.db to complete.")
+
+    # ---- audit log ----
+    def _audit_tab(self):
+        w = QtWidgets.QWidget(); v = QtWidgets.QVBoxLayout(w)
+        tbl = QtWidgets.QTableWidget(0, 6)
+        tbl.setHorizontalHeaderLabels(["Time","User","Action","Entity","ID","Details"])
+        tbl.horizontalHeader().setStretchLastSection(True)
+        v.addWidget(tbl, 1)
+        def reload():
+            tbl.setRowCount(0)
+            for r in database.current().fetchall(
+                "SELECT * FROM audit_logs ORDER BY log_id DESC LIMIT 500"):
+                i = tbl.rowCount(); tbl.insertRow(i)
+                tbl.setItem(i, 0, QtWidgets.QTableWidgetItem(time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(r["timestamp"]))))
+                tbl.setItem(i, 1, QtWidgets.QTableWidgetItem(r["username"] or ""))
+                tbl.setItem(i, 2, QtWidgets.QTableWidgetItem(r["action"]))
+                tbl.setItem(i, 3, QtWidgets.QTableWidgetItem(r["entity_type"] or ""))
+                tbl.setItem(i, 4, QtWidgets.QTableWidgetItem(str(r["entity_id"] or "")))
+                tbl.setItem(i, 5, QtWidgets.QTableWidgetItem(r["details_json"] or ""))
+        b = QtWidgets.QPushButton("Refresh"); b.clicked.connect(reload)
+        v.addWidget(b)
+        QtCore.QTimer.singleShot(0, reload)
+        return w

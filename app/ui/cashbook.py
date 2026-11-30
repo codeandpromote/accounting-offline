@@ -1,0 +1,172 @@
+"""Cash Book — entry form (left) + day view (right) matching the uploaded
+Cash Sheet layout: main items, bank sub-totals, EXPENSES, R.A, PARTY RTGS,
+MWP, with running opening/closing balances."""
+from __future__ import annotations
+import time
+from PySide6 import QtCore, QtGui, QtWidgets
+
+from .. import database
+from .common import fmt_amt
+
+
+SECTIONS = ["MAIN CASH SHEET", "HDFC TPPL", "HDFC SPPL", "HDFC MPI",
+            "MEMARI ACCOUNT", "PARTY RTGS", "EXPENSES", "R.A",
+            "PARTY RTGS (NAVIN SINGHAL)", "Mahadeva Woven Polysack"]
+MODES = ["CASH", "HDFC", "CHEQUE", "PARTY RTGS", "NEFT/UPI"]
+
+
+class CashBookPage(QtWidgets.QWidget):
+    def __init__(self, main):
+        super().__init__()
+        self.main = main
+
+        root = QtWidgets.QHBoxLayout(self); root.setContentsMargins(12,12,12,12)
+
+        # --- Entry form (left) ---
+        form_box = QtWidgets.QGroupBox("New Cash Book Entry")
+        f = QtWidgets.QFormLayout(form_box)
+        self.e_date = QtWidgets.QDateEdit(QtCore.QDate(2026, 6, 5))
+        self.e_date.setCalendarPopup(True); self.e_date.setDisplayFormat("dd-MMM-yy")
+        self.e_flow = QtWidgets.QComboBox(); self.e_flow.addItems(["Inflow (Receipt)", "Outflow (Payment)"])
+        self.e_company = QtWidgets.QComboBox()
+        self.e_section = QtWidgets.QComboBox(); self.e_section.addItems(SECTIONS)
+        self.e_mode    = QtWidgets.QComboBox(); self.e_mode.addItems(MODES)
+        self.e_party   = QtWidgets.QComboBox(); self.e_party.setEditable(True)
+        self.e_sub     = QtWidgets.QLineEdit(); self.e_sub.setPlaceholderText("Remarks / sub-account")
+        self.e_ref     = QtWidgets.QLineEdit(); self.e_ref.setPlaceholderText("Voucher / Cheque / RTGS ref.")
+        self.e_amount  = QtWidgets.QDoubleSpinBox(); self.e_amount.setRange(0, 1e12); self.e_amount.setDecimals(2)
+        self.e_amount.setGroupSeparatorShown(True)
+
+        f.addRow("Date",          self.e_date)
+        f.addRow("Flow",          self.e_flow)
+        f.addRow("Company",       self.e_company)
+        f.addRow("Section",       self.e_section)
+        f.addRow("Payment mode",  self.e_mode)
+        f.addRow("Party / head",  self.e_party)
+        f.addRow("Sub / remarks", self.e_sub)
+        f.addRow("Ref. no.",      self.e_ref)
+        f.addRow("Amount",        self.e_amount)
+
+        self.btn_save = QtWidgets.QPushButton("Save Entry (Ctrl+S)")
+        self.btn_save.setShortcut("Ctrl+S")
+        self.btn_save.clicked.connect(self._save_entry)
+        f.addRow(self.btn_save)
+
+        self._reload_combos()
+
+        root.addWidget(form_box, 1)
+
+        # --- Day view (right) ---
+        right = QtWidgets.QVBoxLayout()
+        top = QtWidgets.QHBoxLayout()
+        top.addWidget(QtWidgets.QLabel("View date:"))
+        self.v_date = QtWidgets.QDateEdit(QtCore.QDate(2026, 6, 5))
+        self.v_date.setCalendarPopup(True); self.v_date.setDisplayFormat("dd-MMM-yy")
+        top.addWidget(self.v_date)
+        self.btn_reload = QtWidgets.QPushButton("Reload"); self.btn_reload.clicked.connect(self._reload_day)
+        top.addWidget(self.btn_reload); top.addStretch(1)
+        right.addLayout(top)
+
+        self.summary_lbl = QtWidgets.QLabel("")
+        self.summary_lbl.setStyleSheet("font-weight:600;padding:4px 0;")
+        right.addWidget(self.summary_lbl)
+
+        self.tbl = QtWidgets.QTableWidget(0, 6)
+        self.tbl.setHorizontalHeaderLabels(["Sl", "Party / Head", "Section", "Mode", "Company", "Amount"])
+        self.tbl.horizontalHeader().setStretchLastSection(True)
+        right.addWidget(self.tbl, 1)
+
+        root.addLayout(right, 2)
+        QtCore.QTimer.singleShot(0, self._reload_day)
+
+    def _reload_combos(self):
+        db = database.current()
+        self.e_company.clear()
+        for r in db.fetchall("SELECT company_id, short_code FROM companies WHERE is_active=1"):
+            self.e_company.addItem(r["short_code"], r["company_id"])
+        self.e_party.clear()
+        for r in db.fetchall("SELECT party_id, party_name FROM parties ORDER BY party_name"):
+            self.e_party.addItem(r["party_name"], r["party_id"])
+
+    def _save_entry(self):
+        db = database.current()
+        amt = self.e_amount.value()
+        if amt <= 0:
+            QtWidgets.QMessageBox.warning(self, "Amount", "Enter an amount > 0"); return
+        is_in = self.e_flow.currentIndex() == 0
+        vtype = "CASH_IN" if is_in else "CASH_OUT"
+        party_name = self.e_party.currentText().strip()
+        party_id = self.e_party.currentData()
+        if party_id is None and party_name:
+            cur = db.execute(
+                "INSERT INTO parties(party_name,alias_name,party_type,default_credit_days,is_active) "
+                "VALUES(?,?,?,15,1)", (party_name, "", "RA_OTHER"))
+            party_id = cur.lastrowid
+
+        db.execute(
+            "INSERT INTO vouchers(company_id,voucher_date,voucher_type,voucher_no,"
+            "party_id,bank_account_id,payment_mode,sub_section,gross_amount,"
+            "discount_type,discount_value,discount_amount,net_amount,due_date,"
+            "narration,created_by,created_at) "
+            "VALUES(?,?,?,?,?,NULL,?,?,?,?,0,0,?,NULL,?,?,?)",
+            (self.e_company.currentData(),
+             self.e_date.date().toString("yyyy-MM-dd"),
+             vtype, self.e_ref.text().strip(), party_id,
+             self.e_mode.currentText(), self.e_section.currentText(),
+             amt, "NONE", amt, self.e_sub.text().strip(), "ADMIN", int(time.time())))
+        db.log("ADMIN", "CREATE", "voucher", "", {"type": vtype, "amount": amt})
+        QtWidgets.QMessageBox.information(self, "Saved", "Entry recorded.")
+        self.e_amount.setValue(0); self.e_sub.clear(); self.e_ref.clear()
+        self._reload_day()
+
+    def _reload_day(self):
+        db = database.current()
+        d = self.v_date.date().toString("yyyy-MM-dd")
+        rows = db.fetchall(
+            "SELECT v.voucher_id, v.voucher_type, v.sub_section, v.payment_mode, "
+            "       v.gross_amount, c.short_code, p.party_name, v.narration "
+            "FROM vouchers v "
+            "LEFT JOIN companies c ON c.company_id=v.company_id "
+            "LEFT JOIN parties p   ON p.party_id=v.party_id "
+            "WHERE v.voucher_date=? AND v.voucher_type IN "
+            "      ('CASH_IN','CASH_OUT','RECEIPT','PAYMENT') "
+            "ORDER BY v.voucher_id", (d,))
+        self.tbl.setRowCount(0)
+        inflow = outflow = 0.0
+        for i, r in enumerate(rows, 1):
+            idx = self.tbl.rowCount(); self.tbl.insertRow(idx)
+            self.tbl.setItem(idx, 0, QtWidgets.QTableWidgetItem(str(i)))
+            label = r["party_name"] or ""
+            if r["narration"]:
+                label += f"  — {r['narration']}"
+            self.tbl.setItem(idx, 1, QtWidgets.QTableWidgetItem(label))
+            self.tbl.setItem(idx, 2, QtWidgets.QTableWidgetItem(r["sub_section"] or ""))
+            self.tbl.setItem(idx, 3, QtWidgets.QTableWidgetItem(r["payment_mode"] or ""))
+            self.tbl.setItem(idx, 4, QtWidgets.QTableWidgetItem(r["short_code"] or ""))
+            amt_item = QtWidgets.QTableWidgetItem(fmt_amt(r["gross_amount"]))
+            amt_item.setTextAlignment(QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
+            self.tbl.setItem(idx, 5, amt_item)
+            if r["voucher_type"] in ("CASH_IN", "RECEIPT"):
+                inflow += r["gross_amount"]
+            else:
+                outflow += r["gross_amount"]
+
+        # Opening from company openings (first day) or carry forward
+        row = db.fetchone(
+            "SELECT COALESCE(SUM(opening_cash),0) AS o FROM companies")
+        opening = row["o"] if row else 0
+        prev = db.fetchone(
+            "SELECT COALESCE(SUM(CASE WHEN voucher_type IN ('CASH_IN','RECEIPT') THEN gross_amount ELSE -gross_amount END),0) AS n "
+            "FROM vouchers WHERE voucher_date < ? AND voucher_type IN "
+            "('CASH_IN','CASH_OUT','RECEIPT','PAYMENT')", (d,))
+        running_open = opening + (prev["n"] if prev else 0)
+        closing = running_open + inflow - outflow
+        self.summary_lbl.setText(
+            f"Opening: {fmt_amt(running_open)}   |   "
+            f"Received: {fmt_amt(inflow)}   |   "
+            f"Released: {fmt_amt(outflow)}   |   "
+            f"Closing: {fmt_amt(closing)}")
+
+    def refresh(self, _f: dict):
+        self._reload_combos()
+        self._reload_day()

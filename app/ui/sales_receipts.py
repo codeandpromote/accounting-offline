@@ -1,0 +1,290 @@
+"""Sales entry + Money Received entry with dual-type discount support and
+bill-by-bill allocation."""
+from __future__ import annotations
+import time
+from PySide6 import QtCore, QtGui, QtWidgets
+
+from .. import database
+from .common import fmt_amt, iso_to_display
+
+
+class DiscountWidget(QtWidgets.QWidget):
+    """Flat ₹ / % toggle → emits discount_amount after computing against a base."""
+    changed = QtCore.Signal(float)  # discount_amount
+
+    def __init__(self):
+        super().__init__()
+        self.base = 0.0
+        h = QtWidgets.QHBoxLayout(self); h.setContentsMargins(0,0,0,0)
+        self.mode = QtWidgets.QComboBox(); self.mode.addItems(["None", "Flat ₹", "Percent %"])
+        self.val = QtWidgets.QDoubleSpinBox(); self.val.setRange(0, 1e12); self.val.setDecimals(2)
+        self.result = QtWidgets.QLabel("= 0.00")
+        h.addWidget(self.mode); h.addWidget(self.val); h.addWidget(self.result)
+        self.mode.currentIndexChanged.connect(self._recalc)
+        self.val.valueChanged.connect(self._recalc)
+
+    def set_base(self, base: float):
+        self.base = float(base)
+        self._recalc()
+
+    def _recalc(self, *_):
+        m = self.mode.currentIndex()
+        v = self.val.value()
+        if m == 0:
+            amt = 0.0
+        elif m == 1:
+            amt = min(v, self.base)
+        else:
+            amt = round(self.base * v / 100.0, 2)
+        self.result.setText(f"= {fmt_amt(amt)}")
+        self.changed.emit(amt)
+
+    def info(self) -> tuple[str, float, float]:
+        m = ["NONE", "FLAT", "PERCENT"][self.mode.currentIndex()]
+        return m, self.val.value(), self._current_amount()
+
+    def _current_amount(self) -> float:
+        m = self.mode.currentIndex()
+        v = self.val.value()
+        if m == 0:
+            return 0.0
+        if m == 1:
+            return min(v, self.base)
+        return round(self.base * v / 100.0, 2)
+
+
+class SalesReceiptsPage(QtWidgets.QWidget):
+    def __init__(self, main):
+        super().__init__()
+        self.main = main
+        tabs = QtWidgets.QTabWidget()
+        tabs.addTab(self._build_sales_tab(), "Sales Entry")
+        tabs.addTab(self._build_receipt_tab(), "Money Received (Receipt)")
+        v = QtWidgets.QVBoxLayout(self); v.addWidget(tabs)
+
+    # ---------- Sales ----------
+    def _build_sales_tab(self):
+        w = QtWidgets.QWidget(); f = QtWidgets.QFormLayout(w)
+        self.s_date = QtWidgets.QDateEdit(QtCore.QDate.currentDate()); self.s_date.setCalendarPopup(True); self.s_date.setDisplayFormat("dd-MMM-yy")
+        self.s_company = QtWidgets.QComboBox()
+        self.s_party = QtWidgets.QComboBox(); self.s_party.setEditable(True)
+        self.s_ref = QtWidgets.QLineEdit(); self.s_ref.setPlaceholderText("e.g. TPPL/1150/26-27")
+        self.s_ledger = QtWidgets.QComboBox(); self.s_ledger.addItems(["01.Sales (Local)", "IGST SALES", "CGST+SGST SALES"])
+        self.s_gross = QtWidgets.QDoubleSpinBox(); self.s_gross.setRange(0, 1e12); self.s_gross.setDecimals(2); self.s_gross.setGroupSeparatorShown(True)
+        self.s_disc = DiscountWidget()
+        self.s_credit_days = QtWidgets.QSpinBox(); self.s_credit_days.setRange(0, 365); self.s_credit_days.setValue(15)
+        self.s_narr = QtWidgets.QLineEdit()
+        self.s_net = QtWidgets.QLabel("Net receivable: 0.00")
+
+        f.addRow("Date",         self.s_date)
+        f.addRow("Company",      self.s_company)
+        f.addRow("Party",        self.s_party)
+        f.addRow("Ref / Inv. #", self.s_ref)
+        f.addRow("Sales ledger", self.s_ledger)
+        f.addRow("Gross amount", self.s_gross)
+        f.addRow("Invoice discount", self.s_disc)
+        f.addRow("Credit days",  self.s_credit_days)
+        f.addRow("Narration",    self.s_narr)
+        f.addRow("",             self.s_net)
+        self.s_gross.valueChanged.connect(lambda v: self.s_disc.set_base(v))
+        self.s_disc.changed.connect(lambda d: self.s_net.setText(f"Net receivable: {fmt_amt(self.s_gross.value()-d)}"))
+
+        save = QtWidgets.QPushButton("Save Sale (Ctrl+S)"); save.setShortcut("Ctrl+S"); save.clicked.connect(self._save_sale)
+        f.addRow(save)
+        self._reload_combos()
+        return w
+
+    def _reload_combos(self):
+        db = database.current()
+        for cb, sql in [
+            (self.s_company, "SELECT company_id, short_code FROM companies WHERE is_active=1"),
+            (self.r_company, "SELECT company_id, short_code FROM companies WHERE is_active=1"),
+        ]:
+            if cb is None: continue
+            cb.clear()
+            for r in db.fetchall(sql):
+                cb.addItem(r["short_code"], r["company_id"])
+        parties = db.fetchall("SELECT party_id, party_name FROM parties ORDER BY party_name")
+        for cb in (self.s_party, self.r_party):
+            if cb is None: continue
+            cb.clear()
+            for r in parties:
+                cb.addItem(r["party_name"], r["party_id"])
+
+    def _save_sale(self):
+        db = database.current()
+        gross = self.s_gross.value()
+        if gross <= 0:
+            QtWidgets.QMessageBox.warning(self, "Amount", "Gross must be > 0"); return
+        dmode, dval, damt = self.s_disc.info()
+        net = gross - damt
+        party_id = self.s_party.currentData()
+        if party_id is None and self.s_party.currentText().strip():
+            cur = db.execute(
+                "INSERT INTO parties(party_name,party_type,default_credit_days,is_active) "
+                "VALUES(?, 'DEBTOR', ?, 1)",
+                (self.s_party.currentText().strip(), self.s_credit_days.value()))
+            party_id = cur.lastrowid
+        comp_id = self.s_company.currentData()
+        iso = self.s_date.date().toString("yyyy-MM-dd")
+        due = self.s_date.date().addDays(self.s_credit_days.value()).toString("yyyy-MM-dd")
+        with db.tx():
+            cur = db.execute(
+                "INSERT INTO vouchers(company_id,voucher_date,voucher_type,voucher_no,"
+                "party_id,bank_account_id,payment_mode,sub_section,gross_amount,"
+                "discount_type,discount_value,discount_amount,net_amount,due_date,"
+                "narration,created_by,created_at) VALUES(?,?,?,?,?,NULL,?,?,?,?,?,?,?,?,?,?,?)",
+                (comp_id, iso, "SALES", self.s_ref.text().strip(), party_id,
+                 "", self.s_ledger.currentText(), gross, dmode, dval, damt, net, due,
+                 self.s_narr.text(), "ADMIN", int(time.time())))
+            vid = cur.lastrowid
+            db.execute(
+                "INSERT INTO voucher_ledger_lines(voucher_id,company_id,entry_date,"
+                "party_id,to_by,particulars,vch_type_label,vch_no,debit,credit) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?)",
+                (vid, comp_id, iso, party_id, "To", self.s_ledger.currentText(),
+                 "01.Sales", self.s_ref.text().strip(), net, 0))
+            if damt > 0:
+                db.execute(
+                    "INSERT INTO voucher_ledger_lines(voucher_id,company_id,entry_date,"
+                    "party_id,to_by,particulars,vch_type_label,vch_no,debit,credit) "
+                    "VALUES(?,?,?,?,?,?,?,?,?,?)",
+                    (vid, comp_id, iso, party_id, "To", "Invoice Discount",
+                     "01.Sales", self.s_ref.text().strip(), 0, damt))
+            db.execute(
+                "INSERT INTO pending_bills(company_id,party_id,bill_date,ref_no,"
+                "opening_amount,pending_amount,dr_cr,due_date,status) "
+                "VALUES(?,?,?,?,?,?, 'Dr', ?, 'OPEN')",
+                (comp_id, party_id, iso, self.s_ref.text().strip(), net, net, due))
+            db.log("ADMIN", "CREATE", "sales", str(vid), {"amount": net})
+        QtWidgets.QMessageBox.information(self, "Saved", "Sale recorded.")
+        self.s_gross.setValue(0); self.s_ref.clear(); self.s_narr.clear()
+
+    # ---------- Receipt with bill allocation ----------
+    def _build_receipt_tab(self):
+        w = QtWidgets.QWidget(); layout = QtWidgets.QVBoxLayout(w)
+        top = QtWidgets.QFormLayout()
+        self.r_date = QtWidgets.QDateEdit(QtCore.QDate.currentDate()); self.r_date.setCalendarPopup(True); self.r_date.setDisplayFormat("dd-MMM-yy")
+        self.r_company = QtWidgets.QComboBox()
+        self.r_vch_no = QtWidgets.QLineEdit()
+        self.r_party = QtWidgets.QComboBox(); self.r_party.setEditable(True)
+        self.r_bank = QtWidgets.QComboBox(); self.r_bank.addItems(["HDFC BANK LTD","CASH","PARTY RTGS","CHEQUE","NEFT/UPI"])
+        self.r_amount = QtWidgets.QDoubleSpinBox(); self.r_amount.setRange(0, 1e12); self.r_amount.setDecimals(2); self.r_amount.setGroupSeparatorShown(True)
+        self.r_disc = DiscountWidget()
+        top.addRow("Date",     self.r_date)
+        top.addRow("Company",  self.r_company)
+        top.addRow("Vch no.",  self.r_vch_no)
+        top.addRow("Party",    self.r_party)
+        top.addRow("Deposited into / Mode", self.r_bank)
+        top.addRow("Amount received", self.r_amount)
+        top.addRow("Settlement discount", self.r_disc)
+        layout.addLayout(top)
+
+        self.alloc = QtWidgets.QTableWidget(0, 7)
+        self.alloc.setHorizontalHeaderLabels(["Bill date","Ref","Opening","Pending","Due","Allocate Cash","Allocate Discount"])
+        self.alloc.horizontalHeader().setStretchLastSection(True)
+        layout.addWidget(self.alloc, 1)
+
+        self.r_party.currentIndexChanged.connect(self._load_bills_for_party)
+        self.r_amount.valueChanged.connect(lambda v: self.r_disc.set_base(v))
+
+        btns = QtWidgets.QHBoxLayout()
+        self.btn_autoalloc = QtWidgets.QPushButton("Auto-allocate FIFO"); self.btn_autoalloc.clicked.connect(self._auto_allocate)
+        self.btn_save_r = QtWidgets.QPushButton("Save Receipt (Ctrl+S)"); self.btn_save_r.setShortcut("Ctrl+S"); self.btn_save_r.clicked.connect(self._save_receipt)
+        btns.addStretch(1); btns.addWidget(self.btn_autoalloc); btns.addWidget(self.btn_save_r)
+        layout.addLayout(btns)
+        return w
+
+    def _load_bills_for_party(self, _idx=0):
+        if not hasattr(self, "r_party"): return
+        pid = self.r_party.currentData()
+        self.alloc.setRowCount(0)
+        if pid is None: return
+        rows = database.current().fetchall(
+            "SELECT bill_id, bill_date, ref_no, opening_amount, pending_amount, due_date "
+            "FROM pending_bills WHERE party_id=? AND status<>'SETTLED' AND dr_cr='Dr' "
+            "ORDER BY bill_date", (pid,))
+        for r in rows:
+            i = self.alloc.rowCount(); self.alloc.insertRow(i)
+            def set(col, text):
+                it = QtWidgets.QTableWidgetItem(text)
+                it.setFlags(it.flags() & ~QtCore.Qt.ItemIsEditable)
+                self.alloc.setItem(i, col, it)
+            set(0, iso_to_display(r["bill_date"]))
+            set(1, r["ref_no"] or "")
+            set(2, fmt_amt(r["opening_amount"]))
+            set(3, fmt_amt(r["pending_amount"]))
+            set(4, iso_to_display(r["due_date"]))
+            for col in (5, 6):
+                self.alloc.setItem(i, col, QtWidgets.QTableWidgetItem("0"))
+            self.alloc.item(i, 0).setData(QtCore.Qt.UserRole, r["bill_id"])
+            self.alloc.item(i, 0).setData(QtCore.Qt.UserRole+1, float(r["pending_amount"]))
+
+    def _auto_allocate(self):
+        cash_left = self.r_amount.value()
+        disc_left = self.r_disc._current_amount()
+        for i in range(self.alloc.rowCount()):
+            pend = float(self.alloc.item(i, 0).data(QtCore.Qt.UserRole+1))
+            a_cash = min(cash_left, pend); cash_left -= a_cash
+            remaining = pend - a_cash
+            a_disc = min(disc_left, remaining); disc_left -= a_disc
+            self.alloc.item(i, 5).setText(fmt_amt(a_cash))
+            self.alloc.item(i, 6).setText(fmt_amt(a_disc))
+            if cash_left <= 0 and disc_left <= 0:
+                break
+
+    def _save_receipt(self):
+        db = database.current()
+        amt = self.r_amount.value()
+        if amt <= 0:
+            QtWidgets.QMessageBox.warning(self, "Amount", "Enter amount > 0"); return
+        dmode, dval, damt = self.r_disc.info()
+        party_id = self.r_party.currentData()
+        comp_id = self.r_company.currentData()
+        iso = self.r_date.date().toString("yyyy-MM-dd")
+        with db.tx():
+            cur = db.execute(
+                "INSERT INTO vouchers(company_id,voucher_date,voucher_type,voucher_no,"
+                "party_id,bank_account_id,payment_mode,sub_section,gross_amount,"
+                "discount_type,discount_value,discount_amount,net_amount,due_date,"
+                "narration,created_by,created_at) VALUES(?,?,?,?,?,NULL,?,?,?,?,?,?,?,NULL,?,?,?)",
+                (comp_id, iso, "RECEIPT", self.r_vch_no.text().strip(), party_id,
+                 self.r_bank.currentText(), "RECEIPT", amt, dmode, dval, damt, amt,
+                 "", "ADMIN", int(time.time())))
+            vid = cur.lastrowid
+            db.execute(
+                "INSERT INTO voucher_ledger_lines(voucher_id,company_id,entry_date,"
+                "party_id,to_by,particulars,vch_type_label,vch_no,debit,credit) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?)",
+                (vid, comp_id, iso, party_id, "By", self.r_bank.currentText(),
+                 "Receipt", self.r_vch_no.text().strip(), 0, amt))
+            if damt > 0:
+                db.execute(
+                    "INSERT INTO voucher_ledger_lines(voucher_id,company_id,entry_date,"
+                    "party_id,to_by,particulars,vch_type_label,vch_no,debit,credit) "
+                    "VALUES(?,?,?,?,?,?,?,?,?,?)",
+                    (vid, comp_id, iso, party_id, "By", "Discount Allowed",
+                     "Receipt", self.r_vch_no.text().strip(), 0, damt))
+
+            # allocations
+            for i in range(self.alloc.rowCount()):
+                bid = self.alloc.item(i, 0).data(QtCore.Qt.UserRole)
+                try: a_cash = float(self.alloc.item(i, 5).text().replace(",", ""))
+                except: a_cash = 0.0
+                try: a_disc = float(self.alloc.item(i, 6).text().replace(",", ""))
+                except: a_disc = 0.0
+                total = a_cash + a_disc
+                if total <= 0: continue
+                db.execute(
+                    "INSERT INTO bill_allocations(receipt_voucher_id,bill_id,cash_received,discount_allowed,total_settled) "
+                    "VALUES(?,?,?,?,?)", (vid, bid, a_cash, a_disc, total))
+                db.execute("UPDATE pending_bills SET pending_amount=pending_amount-?, "
+                           "status=CASE WHEN pending_amount-?<=0 THEN 'SETTLED' ELSE 'PARTIAL' END "
+                           "WHERE bill_id=?", (total, total, bid))
+            db.log("ADMIN", "CREATE", "receipt", str(vid), {"amount": amt, "discount": damt})
+        QtWidgets.QMessageBox.information(self, "Saved", "Receipt recorded and allocated.")
+        self.r_amount.setValue(0); self.r_vch_no.clear()
+        self._load_bills_for_party()
+
+    def refresh(self, _f: dict):
+        self._reload_combos()

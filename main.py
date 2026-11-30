@@ -1,0 +1,67 @@
+"""Portable Accounting — main entry point.
+
+Launches the login dialog, opens the SQLCipher database with the derived key,
+seeds the uploaded sample data on first run, and shows the main window."""
+from __future__ import annotations
+import os, sys, traceback
+
+# Ensure relative imports work both under PyInstaller and from source.
+if getattr(sys, "frozen", False):
+    sys.path.insert(0, os.path.dirname(sys.executable))
+else:
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from PySide6 import QtCore, QtGui, QtWidgets
+
+from app import database, security, seed_data
+from app.ui.login import LoginDialog
+from app.ui.mainwindow import MainWindow
+
+
+def _fatal(parent, title, msg):
+    QtWidgets.QMessageBox.critical(parent, title, msg)
+
+
+def main() -> int:
+    QtCore.QCoreApplication.setApplicationName("Portable Accounting")
+    QtCore.QCoreApplication.setOrganizationName("PendriveAccounts")
+
+    app = QtWidgets.QApplication(sys.argv)
+    app.setStyle("Fusion")
+    pal = app.palette()
+    pal.setColor(QtGui.QPalette.Window, QtGui.QColor("#f5f7fa"))
+    app.setPalette(pal)
+
+    # Login / first-run
+    dlg = LoginDialog()
+    if dlg.exec() != QtWidgets.QDialog.Accepted or dlg.result_key is None:
+        return 0
+
+    # Open encrypted DB
+    try:
+        db = database.DB(dlg.result_key.hex())
+        db.open()
+        database.set_current(db)
+    except Exception as e:
+        _fatal(None, "Database error", f"{e}\n\n{traceback.format_exc()}")
+        return 1
+
+    # Seed on first launch (only if the DB is empty)
+    try:
+        seed_data.seed_all(db, user="ADMIN")
+    except Exception as e:
+        _fatal(None, "Seed error", f"Could not load sample data:\n{e}")
+
+    if not database.is_encryption_available():
+        QtWidgets.QMessageBox.warning(
+            None, "No SQLCipher",
+            "Warning: SQLCipher bindings not installed; database is NOT encrypted. "
+            "Install 'sqlcipher3-binary' before deploying to a pendrive.")
+
+    win = MainWindow()
+    win.show()
+    return app.exec()
+
+
+if __name__ == "__main__":
+    sys.exit(main())
