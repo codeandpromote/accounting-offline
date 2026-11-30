@@ -14,6 +14,21 @@ except Exception:  # dev fallback: plain sqlite (no encryption)
 from . import paths
 
 
+class _Row(dict):
+    """Row that supports both r["col"] and r.col access, mirrors sqlite3.Row
+    enough for our callers. Works under stdlib sqlite3 AND sqlcipher3,
+    whereas sqlite3.Row is tied to its own Cursor type."""
+    def __getattr__(self, name):
+        try:
+            return self[name]
+        except KeyError as e:
+            raise AttributeError(name) from e
+
+
+def _dict_row(cursor, row):
+    return _Row((d[0], row[i]) for i, d in enumerate(cursor.description))
+
+
 SCHEMA_SQL = r"""
 CREATE TABLE IF NOT EXISTS app_meta (
     key TEXT PRIMARY KEY, value TEXT NOT NULL
@@ -161,7 +176,9 @@ class DB:
     def open(self) -> None:
         path = paths.db_path()
         self.conn = _sqlc.connect(path, isolation_level=None, check_same_thread=False)
-        self.conn.row_factory = sqlite3.Row
+        # Portable row factory: works under both stdlib sqlite3 and sqlcipher3
+        # (sqlcipher3 rejects sqlite3.Row with its own cursor type).
+        self.conn.row_factory = _dict_row
         if _CIPHER:
             # Attach key before any other statement
             self.conn.execute(f"PRAGMA key = \"x'{self.key_hex}'\"")
