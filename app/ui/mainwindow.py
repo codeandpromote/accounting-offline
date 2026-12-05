@@ -368,29 +368,28 @@ class MainWindow(QtWidgets.QMainWindow):
         # this session.
 
     def closeEvent(self, event):
-        """Offer a quick backup, then clear the dirty-shutdown flag so a
-        regular close isn't mistaken for a crash next time."""
+        """Alt+F4 / window-close exits unconditionally. Offers a quick
+        backup first (Yes / No — no Cancel) so the user can't accidentally
+        get stuck in the dialog; either way the app exits and the
+        dirty-shutdown flag is cleared."""
         reply = QtWidgets.QMessageBox.question(
             self, "Back up before closing?",
-            "Save a snapshot of today's data before you close?\n\n"
-            "This writes an extra encrypted copy to the pendrive so you can "
-            "roll back if needed.",
-            QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No | QtWidgets.QMessageBox.Cancel,
+            "Save a snapshot of today's data before you close?",
+            QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No,
             QtWidgets.QMessageBox.Yes)
-        if reply == QtWidgets.QMessageBox.Cancel:
-            event.ignore(); return
         if reply == QtWidgets.QMessageBox.Yes:
             try:
                 path = _backup.logout_snapshot()
                 self.toasts.show(f"Saved {os.path.basename(path)}", "success", ms=1200)
             except Exception as e:
-                QtWidgets.QMessageBox.warning(self, "Snapshot failed",
-                    f"The snapshot couldn't be written: {e}\n\n"
-                    "Closing anyway. Your encrypted DB on disk is still intact.")
+                # Never block the exit on a snapshot failure.
+                print(f"[closeEvent] snapshot failed: {e}")
         try: self._backup_sched.stop()
         except Exception: pass
-        backup_scheduler.clear_running()
+        try: backup_scheduler.clear_running()
+        except Exception: pass
         super().closeEvent(event)
+        QtWidgets.QApplication.quit()
 
     # ---------- USB-unplug watchdog ----------
     def _wire_usb_watchdog(self):
