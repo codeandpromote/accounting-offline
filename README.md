@@ -100,7 +100,55 @@ real deployments.
 - **🔒 Lock Now** on the top toolbar locks the session; it auto-locks after
   the configured idle minutes.
 
-## 8. Notes
+## 8. Debugging from the pendrive
+
+Every build is now produced in two flavours:
+
+| File                              | Console? | Use for                         |
+|-----------------------------------|----------|---------------------------------|
+| `PortableAccounting.exe`          | no       | Normal day-to-day use           |
+| `PortableAccounting-debug.exe`    | yes      | Diagnosing crashes / weird UI   |
+
+Both write every uncaught exception and every Qt warning to
+`data\errors.log` on the pendrive — no console needed to read them later.
+
+**Three ways to debug, from easiest to most invasive:**
+
+1. **Look at the error log in-app.**
+   Open *Masters → Security / Backup → Diagnostics* and click
+   *Show last 50 errors* or *Open error log*. The *Copy diagnostics*
+   button copies a JSON blob (platform, Python, volume serial, DB state)
+   you can paste into a bug report.
+
+2. **Run the debug exe from a Command Prompt.**
+   On the Windows machine with the pendrive plugged in:
+   ```cmd
+   E:
+   PortableAccounting-debug.exe --debug
+   ```
+   You get a live console showing every `print()`, Qt warning and
+   traceback as it happens. The `--debug` flag also works on the
+   normal exe (it allocates a console on the fly). Equivalent:
+   `set PORTABLE_ACCT_DEBUG=1` before launching.
+
+3. **Run from source on a dev PC, pointing at the pendrive's DB.**
+   Because the DB is bound to the USB volume serial, you need to tell
+   the dev machine which serial to derive the key from:
+   ```bash
+   git clone <this-repo>
+   cd accountingpendrive
+   python3 -m venv .venv && source .venv/bin/activate
+   pip install -r requirements.txt
+   cp -r /Volumes/USB/data ./data   # or robocopy on Windows
+   # Look up the pendrive's serial: the login error message prints it,
+   # or read it from  data/config.json  → "volume_serial"
+   PORTABLE_ACCT_SERIAL=VOL-ABCD1234 python main.py
+   ```
+   You can then attach `pdb`, VS Code, or PyCharm to `main.py` as normal.
+   **Warning:** `PORTABLE_ACCT_SERIAL` defeats USB binding — only use it
+   on a trusted dev machine, and never commit a `data/` folder.
+
+## 9. Notes
 
 - The 13 company slots (`TPPL`, `SPPL`, `MPI`, `NAVIN`, `MWP`, `COMP-06` …
   `COMP-13`) are created automatically; rename them inside **Masters →

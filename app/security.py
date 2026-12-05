@@ -31,7 +31,14 @@ def current_volume_serial() -> str:
     """Return a stable identifier for the drive the app is running from.
 
     On Windows the real USB volume serial is used. On other OS (dev) a stable
-    per-machine fallback is derived from the hostname so development works."""
+    per-machine fallback is derived from the hostname so development works.
+
+    Dev override: set PORTABLE_ACCT_SERIAL to an explicit value (e.g. the
+    pendrive's VOL-XXXXXXXX) to decrypt a pendrive database on another machine.
+    Only use this for debugging — it defeats USB binding."""
+    override = os.environ.get("PORTABLE_ACCT_SERIAL")
+    if override:
+        return override
     root = paths.app_root()
     if platform.system() == "Windows":
         # drive letter from app_root, e.g. 'E:\\'

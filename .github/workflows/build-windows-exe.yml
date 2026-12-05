@@ -37,20 +37,40 @@ jobs:
             --hidden-import PySide6.QtCharts `
             main.py
 
-      - name: Verify artifact
+      - name: Build debug .exe (with console)
+        run: |
+          pyinstaller `
+            --noconfirm `
+            --onefile `
+            --console `
+            --name PortableAccounting-debug `
+            --add-data "app;app" `
+            --hidden-import sqlcipher3 `
+            --hidden-import PySide6.QtCore `
+            --hidden-import PySide6.QtGui `
+            --hidden-import PySide6.QtWidgets `
+            --hidden-import PySide6.QtCharts `
+            main.py
+
+      - name: Verify artifacts
         run: |
           dir dist
           if (-Not (Test-Path "dist\PortableAccounting.exe")) { exit 1 }
+          if (-Not (Test-Path "dist\PortableAccounting-debug.exe")) { exit 1 }
 
       - name: Upload .exe as workflow artifact
         uses: actions/upload-artifact@v4
         with:
           name: PortableAccounting-windows
-          path: dist/PortableAccounting.exe
+          path: |
+            dist/PortableAccounting.exe
+            dist/PortableAccounting-debug.exe
           if-no-files-found: error
 
       - name: Attach to GitHub Release (only on tag push)
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/PortableAccounting.exe
+          files: |
+            dist/PortableAccounting.exe
+            dist/PortableAccounting-debug.exe

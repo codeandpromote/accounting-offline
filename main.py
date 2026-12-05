@@ -11,6 +11,10 @@ if getattr(sys, "frozen", False):
 else:
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+from app import debug as _debug
+_debug.maybe_attach_console()
+_debug.install_crash_handler()
+
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from app import database, security, seed_data

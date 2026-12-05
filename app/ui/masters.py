@@ -3,7 +3,7 @@ from __future__ import annotations
 import json, os, time
 from PySide6 import QtCore, QtGui, QtWidgets
 
-from .. import database, security, paths
+from .. import database, security, paths, debug as _debug
 
 
 class _TableAdmin(QtWidgets.QWidget):
@@ -343,8 +343,51 @@ class MastersPage(QtWidgets.QWidget):
         h.addWidget(bbak); h.addWidget(bres); h.addStretch(1)
         v.addWidget(box2)
 
+        box3 = QtWidgets.QGroupBox("Diagnostics")
+        d = QtWidgets.QVBoxLayout(box3)
+        d.addWidget(QtWidgets.QLabel(f"Error log: <code>{_debug.log_path()}</code>"))
+        hb = QtWidgets.QHBoxLayout()
+        bopen = QtWidgets.QPushButton("Open error log"); bopen.clicked.connect(self._open_error_log)
+        bshow = QtWidgets.QPushButton("Show last 50 errors"); bshow.clicked.connect(self._show_recent_errors)
+        benv  = QtWidgets.QPushButton("Copy diagnostics"); benv.clicked.connect(self._copy_env)
+        hb.addWidget(bopen); hb.addWidget(bshow); hb.addWidget(benv); hb.addStretch(1)
+        d.addLayout(hb)
+        v.addWidget(box3)
+
         v.addStretch(1)
         return w
+
+    def _open_error_log(self):
+        p = _debug.log_path()
+        if not os.path.exists(p):
+            QtWidgets.QMessageBox.information(self, "No errors", "No errors have been logged.")
+            return
+        QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(p))
+
+    def _show_recent_errors(self):
+        p = _debug.log_path()
+        text = ""
+        if os.path.exists(p):
+            with open(p, encoding="utf-8", errors="replace") as fh:
+                text = "".join(fh.readlines()[-50:])
+        if not text.strip():
+            text = "(no errors logged yet)"
+        dlg = QtWidgets.QDialog(self); dlg.setWindowTitle("Recent errors")
+        dlg.resize(820, 520)
+        lay = QtWidgets.QVBoxLayout(dlg)
+        te = QtWidgets.QPlainTextEdit(text); te.setReadOnly(True)
+        te.setFont(QtGui.QFont("Menlo", 10))
+        lay.addWidget(te)
+        bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Close)
+        bb.rejected.connect(dlg.reject); bb.accepted.connect(dlg.accept)
+        lay.addWidget(bb)
+        dlg.exec()
+
+    def _copy_env(self):
+        import json
+        QtWidgets.QApplication.clipboard().setText(json.dumps(_debug.env_report(), indent=2, default=str))
+        QtWidgets.QMessageBox.information(self, "Copied",
+            "Diagnostics snapshot copied to clipboard — paste it when reporting an issue.")
 
     def _change_pw(self):
         old = self.old_pw.text(); new = self.new_pw.text(); pin = self.new_pin.text()

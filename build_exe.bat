@@ -41,9 +41,25 @@ pyinstaller ^
   main.py
 
 echo.
+echo === Building debug console .exe (PortableAccounting-debug.exe) ===
+pyinstaller ^
+  --noconfirm ^
+  --onefile ^
+  --console ^
+  --name PortableAccounting-debug ^
+  --add-data "app;app" ^
+  --hidden-import sqlcipher3 ^
+  --hidden-import PySide6.QtCore ^
+  --hidden-import PySide6.QtGui ^
+  --hidden-import PySide6.QtWidgets ^
+  --hidden-import PySide6.QtCharts ^
+  main.py
+
+echo.
 echo ======================================================================
 echo  Build complete.
-echo  Output: dist\PortableAccounting.exe
+echo  Output: dist\PortableAccounting.exe   (normal — no console)
+echo          dist\PortableAccounting-debug.exe   (with console for debugging)
 echo.
 echo  To deploy to a USB pendrive:
 echo    1. Copy  dist\PortableAccounting.exe        to  E:\  (your drive)
