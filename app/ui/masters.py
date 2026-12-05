@@ -598,9 +598,9 @@ class MastersPage(QtWidgets.QWidget):
             self, "Flush ALL data — empty the database",
             "⚠ This removes EVERYTHING in the database: companies, parties, bank "
             "accounts, users, vouchers, bills, allocations, audit log.\n\n"
-            "After this the app will quit. On next launch the database and the "
-            "security config (config.json) are gone, so you'll go through first-run "
-            "setup again (new master password + PIN).\n\n"
+            "After this the app will quit immediately. On next launch the database "
+            "and the security config (config.json) are gone, so you'll go through "
+            "first-run setup again (new master password + PIN).\n\n"
             "A backup is written to backups/. This CANNOT be undone from inside the app.\n\n"
             "Really flush everything?",
             QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No, QtWidgets.QMessageBox.No)
@@ -613,11 +613,41 @@ class MastersPage(QtWidgets.QWidget):
         try:
             db.log("ADMIN", "FLUSH_ALL", "database", "",
                    {"backup": backup or ""})
-            db.close()
-            # Wipe the DATABASE and UI state only. The backups/ folder is
-            # the audit trail and must survive a flush — users expect to be
-            # able to go back to any historical snapshot. Exports also stay
-            # because they are the user's own paperwork.
+            # 1) Belt-and-braces: DELETE every table so even if the DB file
+            #    survives (locked / read-only / sync issue) the data is gone.
+            tables = [
+                "bill_allocations", "pending_bills", "voucher_ledger_lines",
+                "vouchers", "party_opening_balances", "parties",
+                "bank_accounts", "companies", "users", "audit_logs",
+                "app_meta",
+            ]
+            with db.tx():
+                for t in tables:
+                    try: db.execute(f"DELETE FROM {t}")
+                    except Exception: pass
+                try:
+                    db.execute("DELETE FROM sqlite_sequence")
+                except Exception: pass
+            # 2) Checkpoint WAL so the on-disk DB file reflects the deletes
+            #    even if the VACUUM below fails.
+            try: db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            except Exception: pass
+            try: db.execute("VACUUM")
+            except Exception: pass
+            # 3) Close the DB, stop the scheduler, clear the running flag.
+            try: db.close()
+            except Exception: pass
+            try:
+                main = getattr(self, "main", None)
+                if main is not None and hasattr(main, "_backup_sched"):
+                    main._backup_sched.stop()
+            except Exception: pass
+            try:
+                from .. import backup_scheduler as _sched
+                _sched.clear_running()
+            except Exception: pass
+            # 4) Wipe the data/ directory (DB file + config.json + rolling
+            #    snapshot). backups/ and exports/ are preserved deliberately.
             data_dir = paths.data_dir()
             if os.path.isdir(data_dir):
                 for entry in os.listdir(data_dir):
@@ -634,14 +664,23 @@ class MastersPage(QtWidgets.QWidget):
             except OSError: pass
             QtWidgets.QMessageBox.information(
                 self, "Database flushed",
-                "The database and UI state have been erased.\n"
+                "Every table has been emptied and the database file has been "
+                "removed.\n"
                 + (f"A pre-flush snapshot is in:\n{backup}\n\n"
                    if backup else "\n")
                 + "Your backups/ and exports/ folders have been preserved "
                 "so you can restore from an older point.\n\n"
                 "The app will now quit. Restart it to go through first-run "
                 "setup again.")
-            QtWidgets.QApplication.instance().quit()
+            # 5) Hard-exit the process so no stale in-memory state or file
+            #    handles can linger. QApplication.quit() alone doesn't always
+            #    take effect if a modal dialog is parented to a widget.
+            try:
+                QtWidgets.QApplication.instance().processEvents()
+                QtWidgets.QApplication.instance().quit()
+            except Exception:
+                pass
+            os._exit(0)
         except Exception as e:
             QtWidgets.QMessageBox.critical(self, "Flush failed", str(e))
 

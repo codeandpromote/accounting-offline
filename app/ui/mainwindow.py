@@ -65,8 +65,11 @@ class MainWindow(QtWidgets.QMainWindow):
         self.toasts = ToastStack(self)
         self._wire_idle_lock()
         self._wire_usb_watchdog()
-        self._wire_backup_scheduler()
+        # Dirty-shutdown check MUST happen BEFORE the scheduler writes the
+        # new "running" flag — otherwise every launch sees its own flag and
+        # falsely reports a crashed previous session.
         self._check_dirty_shutdown()
+        self._wire_backup_scheduler()
 
         self.statusBar().showMessage("Secure session · AES-256 encrypted database")
 
@@ -355,8 +358,9 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _check_dirty_shutdown(self):
         """If the previous session didn't shut down cleanly, offer to roll back
-        to the most recent rolling snapshot. The flag is removed either way so
-        the user doesn't see the prompt twice."""
+        to the most recent rolling snapshot. Called BEFORE mark_running() so
+        the flag reflects the previous session only. Explicitly clears the
+        flag either way so the prompt can't repeat."""
         if not backup_scheduler.was_dirty():
             return
         latest = backup_scheduler.latest_rolling_snapshot()
@@ -366,8 +370,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self, "Previous session ended unexpectedly",
             "Looks like the last session didn't shut down cleanly "
             "(the drive may have been pulled, or the PC crashed)." + hint)
-        # Flag cleared implicitly — mark_running() has already rewritten it for
-        # this session.
+        backup_scheduler.clear_running()
 
     def closeEvent(self, event):
         """Alt+F4 / window-close exits unconditionally. Offers a quick
