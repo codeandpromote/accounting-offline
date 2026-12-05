@@ -136,14 +136,20 @@ class DashboardPage(QtWidgets.QWidget):
         period_bar.addWidget(self.period_combo); period_bar.addWidget(self.range_lbl); period_bar.addStretch(1); period_bar.addWidget(export_btn)
         root.addLayout(period_bar)
 
-        # KPI cards (Gemini style: 2x2)
+        # KPI cards — 8 tiles in a 2x4 grid
         kpi = QtWidgets.QGridLayout(); kpi.setHorizontalSpacing(14); kpi.setVerticalSpacing(14)
-        self.k_in    = KpiCard("Money In (Cashflow In)",    "Receipts & cash sales",                      TOKENS["success"])
-        self.k_out   = KpiCard("Money Out (Cashflow Out)",  "Payments, cash purchases & expenses",        TOKENS["danger"])
-        self.k_close = KpiCard("Closing Cash / Bank",       "Net period flow: —",                         TOKENS["primary"])
-        self.k_sp    = KpiCard("Sales vs. Purchases",       "",                                            TOKENS["text"])
-        kpi.addWidget(self.k_in,    0, 0); kpi.addWidget(self.k_out, 0, 1)
-        kpi.addWidget(self.k_close, 1, 0); kpi.addWidget(self.k_sp,  1, 1)
+        self.k_in     = KpiCard("Money In",            "Receipts & cash sales",                       TOKENS["success"])
+        self.k_out    = KpiCard("Money Out",           "Payments, purchases & expenses",              TOKENS["danger"])
+        self.k_close  = KpiCard("Closing Cash / Bank", "Net period flow: —",                          TOKENS["primary"])
+        self.k_sp     = KpiCard("Sales vs. Purchases", "",                                            TOKENS["text"])
+        self.k_recv   = KpiCard("Total Receivables",   "All open Dr bills",                           TOKENS["primary"])
+        self.k_over   = KpiCard("Overdue Amount",      "Past due date",                               TOKENS["danger"])
+        self.k_gst    = KpiCard("GST Collected",       "CGST + SGST + IGST (period)",                 TOKENS["warning"])
+        self.k_avg    = KpiCard("Avg Daily Net Flow",  "Mean inflow − outflow per day",               TOKENS["success"])
+        kpi.addWidget(self.k_in,    0, 0); kpi.addWidget(self.k_out,  0, 1)
+        kpi.addWidget(self.k_close, 0, 2); kpi.addWidget(self.k_sp,   0, 3)
+        kpi.addWidget(self.k_recv,  1, 0); kpi.addWidget(self.k_over, 1, 1)
+        kpi.addWidget(self.k_gst,   1, 2); kpi.addWidget(self.k_avg,  1, 3)
         root.addLayout(kpi)
 
         # Primary chart (Gemini: Daily Money In vs Out)
@@ -152,7 +158,20 @@ class DashboardPage(QtWidgets.QWidget):
         self.chart_daily.view.setMinimumHeight(300)
         root.addWidget(self.chart_daily)
 
-        # Advanced row — kept from previous iteration as "Insights"
+        # Trend row: 12-month trend + Sales/Purchases/Expenses triple bar
+        root.addWidget(QtWidgets.QLabel(
+            f"<div style='font-size:12pt;font-weight:700;color:{TOKENS['text']};margin-top:6px'>"
+            "Trends &amp; comparisons</div>"
+            f"<div style='color:{TOKENS['text_muted']}'>Rolling 12 months &amp; period-level mix</div>"))
+        row_trend = QtWidgets.QHBoxLayout(); row_trend.setSpacing(14)
+        self.chart_monthly = ChartCard("Monthly Cash-Flow (Rolling 12M)",
+                                       "Money In vs. Money Out, month over month")
+        self.chart_spe     = ChartCard("Sales · Purchases · Expenses",
+                                       "Side-by-side totals for the period")
+        row_trend.addWidget(self.chart_monthly, 2); row_trend.addWidget(self.chart_spe, 1)
+        root.addLayout(row_trend)
+
+        # Receivables insights
         root.addWidget(QtWidgets.QLabel(
             f"<div style='font-size:12pt;font-weight:700;color:{TOKENS['text']};margin-top:6px'>"
             "Receivables insights</div>"
@@ -164,6 +183,18 @@ class DashboardPage(QtWidgets.QWidget):
         self.chart_comp = ChartCard("Company-Wise Distribution", "Pending Dr share across companies")
         row2.addWidget(self.chart_age, 1); row2.addWidget(self.chart_top, 2); row2.addWidget(self.chart_comp, 1)
         root.addLayout(row2)
+
+        # Operations insights: payment-mode, expense heads, GST
+        root.addWidget(QtWidgets.QLabel(
+            f"<div style='font-size:12pt;font-weight:700;color:{TOKENS['text']};margin-top:6px'>"
+            "Operations &amp; GST</div>"
+            f"<div style='color:{TOKENS['text_muted']}'>How money moves and what tax piles up</div>"))
+        row3 = QtWidgets.QHBoxLayout(); row3.setSpacing(14)
+        self.chart_mode    = ChartCard("Receipts by Payment Mode", "Cash / RTGS / UPI / Cheque / NEFT")
+        self.chart_expense = ChartCard("Top Expense Heads",         "Aggregated by sub-section")
+        self.chart_gst     = ChartCard("GST Output Breakdown",      "CGST / SGST / IGST collected")
+        row3.addWidget(self.chart_mode, 1); row3.addWidget(self.chart_expense, 2); row3.addWidget(self.chart_gst, 1)
+        root.addLayout(row3)
 
         # Tables row
         tables = QtWidgets.QHBoxLayout(); tables.setSpacing(14)
@@ -314,11 +345,50 @@ class DashboardPage(QtWidgets.QWidget):
             f"Sales: <b style='color:{TOKENS['primary']}'>₹{fmt_amt(sales)}</b>  ·  "
             f"Purchases: <b style='color:{TOKENS['warning']}'>₹{fmt_amt(purch)}</b>")
 
+        # Four new KPIs
+        today_iso = date.today().strftime("%Y-%m-%d")
+        recv = db.fetchone(
+            "SELECT COALESCE(SUM(pending_amount),0) AS v, COUNT(*) AS n "
+            "FROM pending_bills WHERE status<>'SETTLED' AND dr_cr='Dr' "
+            + ("AND company_id=:cid" if comp is not None else ""),
+            {"cid": comp})
+        over = db.fetchone(
+            "SELECT COALESCE(SUM(pending_amount),0) AS v, COUNT(*) AS n "
+            "FROM pending_bills WHERE status<>'SETTLED' AND dr_cr='Dr' "
+            "AND due_date < :today "
+            + ("AND company_id=:cid" if comp is not None else ""),
+            {"today": today_iso, "cid": comp})
+        gst_row = db.fetchone(
+            "SELECT COALESCE(SUM(cgst),0) AS c, COALESCE(SUM(sgst),0) AS s, "
+            "       COALESCE(SUM(igst),0) AS i FROM vouchers v "
+            "WHERE v.voucher_type='SALES' "
+            "AND v.voucher_date BETWEEN :fd AND :td " + cf, params)
+        start = datetime.strptime(fd, "%Y-%m-%d").date()
+        end   = datetime.strptime(td, "%Y-%m-%d").date()
+        days  = max(1, (end - start).days + 1)
+        avg_net = net / days
+
+        self.k_recv.set(f"₹{fmt_amt(recv['v'])}",
+                        f"{recv['n']} open bills across the book")
+        self.k_over.set(f"₹{fmt_amt(over['v'])}",
+                        f"{over['n']} bills past due date")
+        gst_total = gst_row["c"] + gst_row["s"] + gst_row["i"]
+        self.k_gst.set(f"₹{fmt_amt(gst_total)}",
+                       f"CGST {fmt_amt(gst_row['c'])} · SGST {fmt_amt(gst_row['s'])} · IGST {fmt_amt(gst_row['i'])}")
+        sign2 = "+" if avg_net >= 0 else "−"
+        self.k_avg.set(f"{sign2}₹{fmt_amt(abs(avg_net))}",
+                       f"Over {days} day{'s' if days != 1 else ''}")
+
         # Charts
         self._chart_daily(db, comp, fd, td)
         self._chart_aging(db, comp, td)
         self._chart_top_debtors(db, comp)
         self._chart_company_split(db)
+        self._chart_monthly_trend(db, comp, end)
+        self._chart_spe(db, comp, fd, td, sales, purch)
+        self._chart_payment_mode(db, comp, fd, td)
+        self._chart_expense_heads(db, comp, fd, td)
+        self._chart_gst_breakdown(gst_row)
 
         # Tables
         today_iso = date.today().strftime("%Y-%m-%d")
@@ -474,3 +544,132 @@ class DashboardPage(QtWidgets.QWidget):
             slc = series.append("No debtor balances", 1); slc.setBrush(QtGui.QColor(TOKENS["border"]))
         c = self._new_chart(); c.addSeries(series); c.legend().setAlignment(QtCore.Qt.AlignRight)
         self.chart_comp.view.setChart(c)
+
+    # ---------- New charts ----------
+    def _chart_monthly_trend(self, db, comp, end):
+        """Rolling 12-month line chart: Money In and Money Out per month."""
+        months = []
+        y, m = end.year, end.month
+        for _ in range(12):
+            months.append((y, m))
+            m -= 1
+            if m == 0:
+                m = 12; y -= 1
+        months.reverse()
+        labels = [f"{date(y, m, 1).strftime('%b %y')}" for (y, m) in months]
+        inflow_series  = QLineSeries(); inflow_series.setName("Money In")
+        outflow_series = QLineSeries(); outflow_series.setName("Money Out")
+        pen_in = QtGui.QPen(QtGui.QColor(TOKENS["success"])); pen_in.setWidth(3); inflow_series.setPen(pen_in)
+        pen_out = QtGui.QPen(QtGui.QColor(TOKENS["danger"]));  pen_out.setWidth(3); outflow_series.setPen(pen_out)
+        cf = "" if comp is None else "AND v.company_id = :cid "
+        max_y = 1.0
+        for i, (y, m) in enumerate(months):
+            start_iso = date(y, m, 1).isoformat()
+            if m == 12:
+                end_iso = date(y, 12, 31).isoformat()
+            else:
+                end_iso = (date(y, m+1, 1) - timedelta(days=1)).isoformat()
+            r = db.fetchone(
+                "SELECT COALESCE(SUM(CASE WHEN voucher_type IN ('CASH_IN','RECEIPT') THEN gross_amount ELSE 0 END),0) AS i, "
+                "       COALESCE(SUM(CASE WHEN voucher_type IN ('CASH_OUT','PAYMENT') THEN gross_amount ELSE 0 END),0) AS o "
+                "FROM vouchers v WHERE v.voucher_date BETWEEN :fd AND :td " + cf,
+                {"cid": comp, "fd": start_iso, "td": end_iso})
+            inflow_series.append(i, r["i"]); outflow_series.append(i, r["o"])
+            max_y = max(max_y, r["i"], r["o"])
+        c = self._new_chart(); c.addSeries(inflow_series); c.addSeries(outflow_series)
+        ax = QBarCategoryAxis(); ax.append(labels); ax.setLabelsAngle(-40)
+        ax.setLabelsColor(QtGui.QColor(TOKENS["text_muted"]))
+        ay = QValueAxis(); ay.setRange(0, max_y * 1.15); ay.setLabelFormat("%.0f")
+        ay.setLabelsColor(QtGui.QColor(TOKENS["text_muted"]))
+        c.addAxis(ax, QtCore.Qt.AlignBottom); c.addAxis(ay, QtCore.Qt.AlignLeft)
+        inflow_series.attachAxis(ax); inflow_series.attachAxis(ay)
+        outflow_series.attachAxis(ax); outflow_series.attachAxis(ay)
+        self.chart_monthly.view.setChart(c)
+
+    def _chart_spe(self, db, comp, fd, td, sales, purch):
+        """Side-by-side bar: Sales vs Purchases vs Cash Expenses for the period."""
+        cf = "" if comp is None else "AND v.company_id = :cid "
+        exp = db.fetchone(
+            "SELECT COALESCE(SUM(gross_amount),0) AS n FROM vouchers v "
+            "WHERE v.voucher_type IN ('CASH_OUT','PAYMENT') "
+            "AND v.voucher_date BETWEEN :fd AND :td " + cf,
+            {"cid": comp, "fd": fd, "td": td})["n"]
+        set_s = QBarSet("Sales");     set_s.setColor(QtGui.QColor(TOKENS["primary"]))
+        set_p = QBarSet("Purchases"); set_p.setColor(QtGui.QColor(TOKENS["warning"]))
+        set_e = QBarSet("Expenses");  set_e.setColor(QtGui.QColor(TOKENS["danger"]))
+        set_s.append(sales); set_p.append(purch); set_e.append(exp)
+        series = QBarSeries(); series.append(set_s); series.append(set_p); series.append(set_e)
+        c = self._new_chart(); c.addSeries(series)
+        ax = QBarCategoryAxis(); ax.append(["Period"])
+        ax.setLabelsColor(QtGui.QColor(TOKENS["text_muted"]))
+        ay = QValueAxis(); ay.setRange(0, max(1.0, sales, purch, exp) * 1.15); ay.setLabelFormat("%.0f")
+        ay.setLabelsColor(QtGui.QColor(TOKENS["text_muted"]))
+        c.addAxis(ax, QtCore.Qt.AlignBottom); c.addAxis(ay, QtCore.Qt.AlignLeft)
+        series.attachAxis(ax); series.attachAxis(ay)
+        self.chart_spe.view.setChart(c)
+
+    def _chart_payment_mode(self, db, comp, fd, td):
+        """Donut: Receipts split by payment_mode."""
+        cf = "" if comp is None else "AND v.company_id = :cid "
+        rows = db.fetchall(
+            "SELECT COALESCE(NULLIF(TRIM(payment_mode),''), 'Unspecified') AS mode, "
+            "       SUM(gross_amount) AS n "
+            "FROM vouchers v WHERE v.voucher_type IN ('RECEIPT','CASH_IN') "
+            "AND v.voucher_date BETWEEN :fd AND :td " + cf +
+            "GROUP BY mode ORDER BY n DESC",
+            {"cid": comp, "fd": fd, "td": td})
+        series = QPieSeries(); series.setHoleSize(0.5)
+        for i, r in enumerate(rows):
+            v = float(r["n"] or 0)
+            if v <= 0: continue
+            slc = series.append(f"{r['mode']} · {fmt_amt(v)}", v)
+            slc.setBrush(QtGui.QColor(CHART_PALETTE[i % len(CHART_PALETTE)]))
+            slc.setBorderColor(QtGui.QColor(TOKENS["bg_elev"])); slc.setBorderWidth(2); slc.setLabelVisible(False)
+        if series.count() == 0:
+            slc = series.append("No receipts in period", 1); slc.setBrush(QtGui.QColor(TOKENS["border"]))
+        c = self._new_chart(); c.addSeries(series); c.legend().setAlignment(QtCore.Qt.AlignRight)
+        self.chart_mode.view.setChart(c)
+
+    def _chart_expense_heads(self, db, comp, fd, td):
+        """Horizontal bars: top 8 expense sub_sections."""
+        cf = "" if comp is None else "AND v.company_id = :cid "
+        rows = db.fetchall(
+            "SELECT COALESCE(NULLIF(TRIM(sub_section),''),'(unlabelled)') AS head, "
+            "       SUM(gross_amount) AS n "
+            "FROM vouchers v WHERE v.voucher_type IN ('CASH_OUT','PAYMENT') "
+            "AND v.voucher_date BETWEEN :fd AND :td " + cf +
+            "GROUP BY head ORDER BY n DESC LIMIT 8",
+            {"cid": comp, "fd": fd, "td": td})
+        bset = QBarSet("Spend"); bset.setColor(QtGui.QColor(TOKENS["danger"])); bset.setBorderColor(QtGui.QColor(TOKENS["danger"]))
+        cats = []; max_y = 1.0
+        for r in rows:
+            bset.append(float(r["n"] or 0))
+            cats.append(str(r["head"])[:30])
+            max_y = max(max_y, float(r["n"] or 0))
+        if not rows:
+            bset.append(0); cats.append("No expenses in period")
+        series = QHorizontalBarSeries(); series.append(bset)
+        c = self._new_chart(); c.addSeries(series); c.legend().hide()
+        ay = QBarCategoryAxis(); ay.append(cats); ay.setLabelsColor(QtGui.QColor(TOKENS["text_muted"]))
+        ax = QValueAxis(); ax.setRange(0, max_y * 1.1); ax.setLabelFormat("%.0f")
+        ax.setLabelsColor(QtGui.QColor(TOKENS["text_muted"]))
+        c.addAxis(ay, QtCore.Qt.AlignLeft); c.addAxis(ax, QtCore.Qt.AlignBottom)
+        series.attachAxis(ay); series.attachAxis(ax)
+        self.chart_expense.view.setChart(c)
+
+    def _chart_gst_breakdown(self, gst_row):
+        """CGST / SGST / IGST collected in the period, as a 3-bar chart."""
+        set_c = QBarSet("CGST"); set_c.setColor(QtGui.QColor(CHART_PALETTE[0]))
+        set_s = QBarSet("SGST"); set_s.setColor(QtGui.QColor(CHART_PALETTE[1]))
+        set_i = QBarSet("IGST"); set_i.setColor(QtGui.QColor(CHART_PALETTE[2]))
+        set_c.append(gst_row["c"]); set_s.append(gst_row["s"]); set_i.append(gst_row["i"])
+        series = QBarSeries(); series.append(set_c); series.append(set_s); series.append(set_i)
+        c = self._new_chart(); c.addSeries(series)
+        ax = QBarCategoryAxis(); ax.append(["GST Output"])
+        ax.setLabelsColor(QtGui.QColor(TOKENS["text_muted"]))
+        max_y = max(1.0, gst_row["c"], gst_row["s"], gst_row["i"])
+        ay = QValueAxis(); ay.setRange(0, max_y * 1.15); ay.setLabelFormat("%.0f")
+        ay.setLabelsColor(QtGui.QColor(TOKENS["text_muted"]))
+        c.addAxis(ax, QtCore.Qt.AlignBottom); c.addAxis(ay, QtCore.Qt.AlignLeft)
+        series.attachAxis(ax); series.attachAxis(ay)
+        self.chart_gst.view.setChart(c)
