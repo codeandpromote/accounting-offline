@@ -214,12 +214,83 @@ class DB:
         self._add_column_if_missing("vouchers",  "igst",           "REAL NOT NULL DEFAULT 0")
         self._add_column_if_missing("vouchers",  "is_reversed",    "INTEGER NOT NULL DEFAULT 0")
         self._add_column_if_missing("vouchers",  "reversed_by",    "INTEGER")  # voucher_id of the reversal
+        # Deduplicate master data and lock down the duplicates so this never
+        # happens again. Runs on every open; the first pass fixes historical
+        # rows, later passes are no-ops.
+        self._dedupe_parties()
+        self._dedupe_bank_accounts()
+        self._create_dedupe_indexes()
 
     def _add_column_if_missing(self, table: str, col: str, decl: str) -> None:
         assert self.conn is not None
         cols = {r["name"] for r in self.conn.execute(f"PRAGMA table_info({table})").fetchall()}
         if col not in cols:
             self.conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {decl}")
+
+    def _dedupe_parties(self) -> None:
+        """Merge duplicate party rows (case-insensitive name match).
+
+        For each group of duplicates, the lowest party_id is kept. Every
+        reference in vouchers, voucher_ledger_lines, pending_bills and
+        party_opening_balances is repointed to that canonical row, then the
+        duplicates are deleted. Idempotent."""
+        assert self.conn is not None
+        groups = self.conn.execute(
+            "SELECT LOWER(TRIM(party_name)) AS key, "
+            "       GROUP_CONCAT(party_id) AS ids, COUNT(*) AS n "
+            "FROM parties GROUP BY key HAVING n > 1").fetchall()
+        for g in groups:
+            ids = sorted(int(x) for x in g["ids"].split(","))
+            keep, dupes = ids[0], ids[1:]
+            placeholders = ",".join("?" * len(dupes))
+            for tbl in ("vouchers", "voucher_ledger_lines",
+                        "pending_bills", "party_opening_balances"):
+                self.conn.execute(
+                    f"UPDATE {tbl} SET party_id = ? "
+                    f"WHERE party_id IN ({placeholders})",
+                    (keep, *dupes))
+            self.conn.execute(
+                f"DELETE FROM parties WHERE party_id IN ({placeholders})", dupes)
+
+    def _dedupe_bank_accounts(self) -> None:
+        """Merge duplicate bank accounts by case-insensitive account_name."""
+        assert self.conn is not None
+        groups = self.conn.execute(
+            "SELECT LOWER(TRIM(account_name)) AS key, "
+            "       GROUP_CONCAT(account_id) AS ids, COUNT(*) AS n "
+            "FROM bank_accounts GROUP BY key HAVING n > 1").fetchall()
+        for g in groups:
+            ids = sorted(int(x) for x in g["ids"].split(","))
+            keep, dupes = ids[0], ids[1:]
+            placeholders = ",".join("?" * len(dupes))
+            self.conn.execute(
+                f"UPDATE vouchers SET bank_account_id = ? "
+                f"WHERE bank_account_id IN ({placeholders})",
+                (keep, *dupes))
+            self.conn.execute(
+                f"DELETE FROM bank_accounts WHERE account_id IN ({placeholders})",
+                dupes)
+
+    def _create_dedupe_indexes(self) -> None:
+        """Lock down the deduplicated tables with UNIQUE indexes so future
+        inserts cannot re-introduce duplicates. Case-insensitive to match
+        the dedupe keys above."""
+        assert self.conn is not None
+        for sql in (
+            "CREATE UNIQUE INDEX IF NOT EXISTS ux_party_name_ci "
+            "    ON parties(LOWER(TRIM(party_name)))",
+            "CREATE UNIQUE INDEX IF NOT EXISTS ux_bank_account_name_ci "
+            "    ON bank_accounts(LOWER(TRIM(account_name)))",
+            "CREATE UNIQUE INDEX IF NOT EXISTS ux_company_legal_name_ci "
+            "    ON companies(LOWER(TRIM(legal_name)))",
+        ):
+            try:
+                self.conn.execute(sql)
+            except Exception:
+                # A duplicate that slipped through deduplication would fail
+                # here — ignore so the app still opens, the user can clean
+                # up from Masters.
+                pass
 
     def close(self) -> None:
         if self.conn is not None:

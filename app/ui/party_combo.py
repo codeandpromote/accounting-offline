@@ -65,11 +65,18 @@ def reload_parties(cb: QtWidgets.QComboBox, include_direct_row: bool = False) ->
     cb.blockSignals(False)
 
 
-def _find_by_name(name: str) -> Optional[int]:
-    row = database.current().fetchone(
-        "SELECT party_id FROM parties WHERE LOWER(TRIM(party_name)) = LOWER(TRIM(?)) "
-        "AND is_active=1 LIMIT 1", (name,))
-    return row["party_id"] if row else None
+def _find_by_name(name: str, include_inactive: bool = False) -> Optional[tuple[int, bool]]:
+    """Return (party_id, is_active) for a case-insensitive name match, or None.
+
+    `include_inactive=True` also matches deactivated parties, so the caller can
+    offer to reactivate them instead of hitting the UNIQUE index at insert."""
+    sql = ("SELECT party_id, is_active FROM parties "
+           "WHERE LOWER(TRIM(party_name)) = LOWER(TRIM(?))")
+    if not include_inactive:
+        sql += " AND is_active=1"
+    sql += " LIMIT 1"
+    row = database.current().fetchone(sql, (name,))
+    return (row["party_id"], bool(row["is_active"])) if row else None
 
 
 def resolve_or_prompt(cb: QtWidgets.QComboBox,
@@ -88,15 +95,29 @@ def resolve_or_prompt(cb: QtWidgets.QComboBox,
     if pid is not None and text and _text_matches_id(text, pid):
         return pid
     if not text:
-        return None if allow_empty else None  # caller validates
-    existing = _find_by_name(text)
-    if existing is not None:
-        # Make sure the combo now reflects the resolved id for subsequent reads.
-        idx = cb.findData(existing)
+        return None
+    hit = _find_by_name(text, include_inactive=True)
+    if hit is not None:
+        existing_id, active = hit
+        if not active:
+            # Offer to reactivate rather than silently fail against the UNIQUE
+            # index. Reactivation keeps the party's history intact.
+            btn = QtWidgets.QMessageBox.question(
+                parent, "Reactivate party?",
+                f"'{text}' exists but is deactivated. Reactivate and use it?",
+                QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No,
+                QtWidgets.QMessageBox.Yes,
+            )
+            if btn != QtWidgets.QMessageBox.Yes:
+                return None
+            database.current().execute(
+                "UPDATE parties SET is_active=1 WHERE party_id=?", (existing_id,))
+            reload_parties(cb, include_direct_row=cb.itemData(0) is None)
+        idx = cb.findData(existing_id)
         if idx >= 0:
             cb.setCurrentIndex(idx)
-        return existing
-    # Not found — ask.
+        return existing_id
+    # Truly new — ask.
     btn = QtWidgets.QMessageBox.question(
         parent, "Add new party?",
         f"'{text}' is not in your party list.\n\nAdd it as a new "

@@ -579,30 +579,19 @@ class MastersPage(QtWidgets.QWidget):
             "Type ERASE EVERYTHING to continue:")
         if not ok or text.strip().upper() != "ERASE EVERYTHING": return
         backup = self._auto_backup("flush-all")
-        # If the caller wants to keep the backup, we move it somewhere safe
-        # before scrubbing /backups/ along with everything else.
-        preserved_backup = None
-        if backup:
-            keep_dir = os.path.join(paths.app_root(), "backups-pre-flush")
-            try:
-                os.makedirs(keep_dir, exist_ok=True)
-                preserved_backup = os.path.join(keep_dir, os.path.basename(backup))
-                shutil.move(backup, preserved_backup)
-            except OSError:
-                preserved_backup = backup  # fall back to the original location
         db = database.current()
         try:
             db.log("ADMIN", "FLUSH_ALL", "database", "",
-                   {"backup": preserved_backup or ""})
+                   {"backup": backup or ""})
             db.close()
-            # Wipe EVERY byte of app state on the pendrive — not just the
-            # three files we used to clean. Anything remaining was a bug.
-            scrub_dirs = [paths.data_dir(), paths.backups_dir(), paths.exports_dir()]
-            for d in scrub_dirs:
-                if not os.path.isdir(d):
-                    continue
-                for entry in os.listdir(d):
-                    full = os.path.join(d, entry)
+            # Wipe the DATABASE and UI state only. The backups/ folder is
+            # the audit trail and must survive a flush — users expect to be
+            # able to go back to any historical snapshot. Exports also stay
+            # because they are the user's own paperwork.
+            data_dir = paths.data_dir()
+            if os.path.isdir(data_dir):
+                for entry in os.listdir(data_dir):
+                    full = os.path.join(data_dir, entry)
                     try:
                         if os.path.isdir(full) and not os.path.islink(full):
                             shutil.rmtree(full, ignore_errors=True)
@@ -610,15 +599,18 @@ class MastersPage(QtWidgets.QWidget):
                             os.remove(full)
                     except OSError:
                         pass
-            # Also the error log sitting at the app root
+            # The error log sits at the app root — safe to clear.
             try: os.remove(_debug.log_path())
             except OSError: pass
             QtWidgets.QMessageBox.information(
                 self, "Database flushed",
-                "All data, backups, exports and UI state erased.\n"
-                + (f"A pre-flush backup was moved to:\n{preserved_backup}\n\n"
-                   if preserved_backup else "\n")
-                + "The app will now quit. Restart it to go through first-run setup again.")
+                "The database and UI state have been erased.\n"
+                + (f"A pre-flush snapshot is in:\n{backup}\n\n"
+                   if backup else "\n")
+                + "Your backups/ and exports/ folders have been preserved "
+                "so you can restore from an older point.\n\n"
+                "The app will now quit. Restart it to go through first-run "
+                "setup again.")
             QtWidgets.QApplication.instance().quit()
         except Exception as e:
             QtWidgets.QMessageBox.critical(self, "Flush failed", str(e))

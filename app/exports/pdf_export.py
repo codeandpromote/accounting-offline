@@ -245,13 +245,11 @@ def export_ledger_pdf(path: str, company_id: int, party_id: int, fd: str, td: st
         "AND entry_date BETWEEN ? AND ? ORDER BY entry_date, line_id",
         (company_id, party_id, fd, td))
     doc = _doc(path, title=f"Ledger — {party['party_name']}"); flow = []
-    flow.append(Paragraph(f"<b>{comp['legal_name']}</b>", _h1))
-    flow.append(Paragraph(comp["address"] or "", _center))
-    flow.append(Paragraph(f"{comp['state_pin'] or ''} · UDYAM {comp['udyam_no'] or ''} · CIN {comp['cin_no'] or ''}", _small))
-    flow.append(Paragraph(f"E-Mail: {comp['email'] or ''}", _center))
+    # Short code only — legal name, address and contact deliberately omitted
+    # so the PDF can be shared without leaking the firm's full identity.
+    flow.append(Paragraph(f"<b>{comp['short_code']}</b>", _h1))
     flow.append(Spacer(1, 3*mm))
     flow.append(Paragraph(f"<b>{party['party_name']}</b> &nbsp; Ledger Account", _center))
-    flow.append(Paragraph(party["address"] or "", _small))
     flow.append(Paragraph(f"{iso_to_display(fd)} to {iso_to_display(td)}", _center))
     flow.append(Spacer(1, 4*mm))
 

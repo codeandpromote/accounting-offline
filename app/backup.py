@@ -181,20 +181,91 @@ def prune_backups(keep_latest: int = 20) -> int:
 
 
 def list_backups() -> list[dict]:
-    """Return [{path, size, mtime, format}, …] sorted newest-first."""
-    d = paths.backups_dir()
+    """Return [{path, size, mtime, format}, …] sorted newest-first.
+
+    Walks `backups/` recursively so the date-foldered snapshots the
+    scheduler writes to `backups/YYYY-MM-DD/` are listed alongside the
+    password-wrapped manual backups at the top level."""
+    root = paths.backups_dir()
     out: list[dict] = []
-    for name in os.listdir(d):
-        if not name.endswith(".enc") and not name.endswith(".db.enc"):
-            continue
-        p = os.path.join(d, name)
-        try:
-            st = os.stat(p)
-            with open(p, "rb") as f:
-                head = f.read(5)
-            fmt = "PAEB2" if head == MAGIC else ("PAEB1" if head == b"PAEB1" else "raw")
-            out.append({"path": p, "size": st.st_size, "mtime": st.st_mtime, "format": fmt})
-        except OSError:
-            continue
+    for dirpath, _dirs, files in os.walk(root):
+        for name in files:
+            if not (name.endswith(".enc") or name.endswith(".db.enc")):
+                continue
+            p = os.path.join(dirpath, name)
+            try:
+                st = os.stat(p)
+                with open(p, "rb") as f:
+                    head = f.read(5)
+                fmt = "PAEB2" if head == MAGIC else ("PAEB1" if head == b"PAEB1" else "raw")
+                out.append({"path": p, "size": st.st_size, "mtime": st.st_mtime, "format": fmt})
+            except OSError:
+                continue
     out.sort(key=lambda r: r["mtime"], reverse=True)
     return out
+
+
+# ------------------------- Raw snapshots -------------------------------------
+# For the auto-backup scheduler, logout prompt and "backup before destructive
+# op" paths. These copy the already-SQLCipher-encrypted .db file byte-for-byte
+# — no password needed at write time (the file remains encrypted at rest).
+# Restoring one needs the user's DB password to open it on the next launch,
+# the same as the primary DB.
+
+def _date_subdir(parent: Optional[str] = None) -> str:
+    """Return backups/YYYY-MM-DD/, creating it on first touch."""
+    parent = parent or paths.backups_dir()
+    sub = os.path.join(parent, time.strftime("%Y-%m-%d"))
+    os.makedirs(sub, exist_ok=True)
+    return sub
+
+
+def _wal_checkpoint() -> None:
+    try:
+        from . import database
+        database.current().execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    except Exception:
+        pass
+
+
+def raw_snapshot(name: str, subdir: Optional[str] = None,
+                 overwrite: bool = True) -> str:
+    """Copy the live DB file to backups/<date>/<name>, WAL-checkpointed first.
+
+    `subdir=None` uses today's date folder. If `overwrite=True` the target
+    file is replaced on each call — used by the 5-minute rolling snapshot
+    so the drive doesn't fill up. Returns the written path."""
+    src = paths.db_path()
+    if not os.path.exists(src):
+        raise FileNotFoundError("Database file not found")
+    _wal_checkpoint()
+    target_dir = subdir or _date_subdir()
+    out = os.path.join(target_dir, name)
+    tmp = out + ".tmp"
+    with open(src, "rb") as fi, open(tmp, "wb") as fo:
+        while True:
+            chunk = fi.read(1 << 20)
+            if not chunk: break
+            fo.write(chunk)
+    if overwrite or not os.path.exists(out):
+        os.replace(tmp, out)
+    else:
+        os.remove(tmp)
+    return out
+
+
+def rolling_5min_snapshot() -> str:
+    """One rolling snapshot per day — gets overwritten every 5 min."""
+    return raw_snapshot("rolling-5min.db.enc", overwrite=True)
+
+
+def end_of_day_snapshot() -> str:
+    """The day's final snapshot. One per day, overwritten by later calls."""
+    return raw_snapshot("end-of-day.db.enc", overwrite=True)
+
+
+def logout_snapshot() -> str:
+    """Stamp each logout with its own file so an operator's logout is
+    recoverable even if a rolling snapshot ran after it."""
+    name = time.strftime("logout-%H%M%S.db.enc")
+    return raw_snapshot(name, overwrite=False)

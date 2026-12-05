@@ -1,10 +1,11 @@
 """Main window: branded dark sidebar with sectioned nav, top toolbar with
 scope/date filters and a global search, toast stack, idle auto-lock."""
 from __future__ import annotations
+import os
 from datetime import date, datetime
 from PySide6 import QtCore, QtGui, QtWidgets
 
-from .. import database, security, session, usb_watch
+from .. import database, security, session, usb_watch, backup_scheduler, backup as _backup
 from .dashboard import DashboardPage
 from .cashbook import CashBookPage
 from .sales_receipts import SalesReceiptsPage
@@ -64,6 +65,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.toasts = ToastStack(self)
         self._wire_idle_lock()
         self._wire_usb_watchdog()
+        self._wire_backup_scheduler()
+        self._check_dirty_shutdown()
 
         self.statusBar().showMessage(
             f"Secure session · USB {security.read_config().get('volume_serial','?')} · "
@@ -277,6 +280,58 @@ class MainWindow(QtWidgets.QMainWindow):
     def _reset_idle(self):
         if hasattr(self, "_idle_timer"):
             self._idle_timer.start(self._idle_ms)
+
+    # ---------- Auto-backup scheduler ----------
+    def _wire_backup_scheduler(self):
+        self._backup_sched = backup_scheduler.BackupScheduler(self)
+        self._backup_sched.snapshot_written.connect(
+            lambda p: self.toasts.show(
+                f"Snapshot saved: {os.path.basename(p)}", "info", ms=1500))
+        self._backup_sched.snapshot_failed.connect(
+            lambda e: self.toasts.show(f"Snapshot failed: {e}", "error", ms=3000))
+        self._backup_sched.start()
+        backup_scheduler.mark_running()
+
+    def _check_dirty_shutdown(self):
+        """If the previous session didn't shut down cleanly, offer to roll back
+        to the most recent rolling snapshot. The flag is removed either way so
+        the user doesn't see the prompt twice."""
+        if not backup_scheduler.was_dirty():
+            return
+        latest = backup_scheduler.latest_rolling_snapshot()
+        hint = (f"\n\nThe most recent 5-minute snapshot is:\n{latest}\n"
+                "Restore it from Masters → Backups if you want to roll back.") if latest else ""
+        QtWidgets.QMessageBox.warning(
+            self, "Previous session ended unexpectedly",
+            "Looks like the last session didn't shut down cleanly "
+            "(the drive may have been pulled, or the PC crashed)." + hint)
+        # Flag cleared implicitly — mark_running() has already rewritten it for
+        # this session.
+
+    def closeEvent(self, event):
+        """Offer a quick backup, then clear the dirty-shutdown flag so a
+        regular close isn't mistaken for a crash next time."""
+        reply = QtWidgets.QMessageBox.question(
+            self, "Back up before closing?",
+            "Save a snapshot of today's data before you close?\n\n"
+            "This writes an extra encrypted copy to the pendrive so you can "
+            "roll back if needed.",
+            QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No | QtWidgets.QMessageBox.Cancel,
+            QtWidgets.QMessageBox.Yes)
+        if reply == QtWidgets.QMessageBox.Cancel:
+            event.ignore(); return
+        if reply == QtWidgets.QMessageBox.Yes:
+            try:
+                path = _backup.logout_snapshot()
+                self.toasts.show(f"Saved {os.path.basename(path)}", "success", ms=1200)
+            except Exception as e:
+                QtWidgets.QMessageBox.warning(self, "Snapshot failed",
+                    f"The snapshot couldn't be written: {e}\n\n"
+                    "Closing anyway. Your encrypted DB on disk is still intact.")
+        try: self._backup_sched.stop()
+        except Exception: pass
+        backup_scheduler.clear_running()
+        super().closeEvent(event)
 
     # ---------- USB-unplug watchdog ----------
     def _wire_usb_watchdog(self):

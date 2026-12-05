@@ -188,15 +188,17 @@ def export_ledger_xlsx(path: str, company_id: int, party_id: int, fd: str, td: s
         (company_id, party_id, fd, td))
 
     wb = Workbook(); ws = wb.active; ws.title = "Ledger"
-    ws.merge_cells("A1:G1"); ws["A1"].value = comp["legal_name"]; ws["A1"].font = Font(bold=True, size=14); ws["A1"].alignment = _CTR
-    ws.merge_cells("A2:G2"); ws["A2"].value = comp["address"];     ws["A2"].alignment = _CTR
-    ws.merge_cells("A3:G3"); ws["A3"].value = f"{comp['state_pin']} · UDYAM {comp['udyam_no']} · CIN {comp['cin_no']}"; ws["A3"].alignment = _CTR
-    ws.merge_cells("A4:G4"); ws["A4"].value = f"E-Mail: {comp['email']}"; ws["A4"].alignment = _CTR
-    ws.merge_cells("A6:G6"); ws["A6"].value = party["party_name"]; ws["A6"].font = Font(bold=True, size=12); ws["A6"].alignment = _CTR
-    ws.merge_cells("A7:G7"); ws["A7"].value = f"Ledger Account · {party['address'] or ''}"; ws["A7"].alignment = _CTR
-    ws.merge_cells("A8:G8"); ws["A8"].value = f"{iso_to_display(fd)} to {iso_to_display(td)}"; ws["A8"].alignment = _CTR
+    # Reports identify companies by short code only. Legal name, address and
+    # contact details are deliberately kept out of exported paperwork so that
+    # files can be shared without leaking the firm's full identity.
+    ws.merge_cells("A1:G1"); ws["A1"].value = comp["short_code"]
+    ws["A1"].font = Font(bold=True, size=14); ws["A1"].alignment = _CTR
+    ws.merge_cells("A3:G3"); ws["A3"].value = party["party_name"]
+    ws["A3"].font = Font(bold=True, size=12); ws["A3"].alignment = _CTR
+    ws.merge_cells("A4:G4"); ws["A4"].value = "Ledger Account"; ws["A4"].alignment = _CTR
+    ws.merge_cells("A5:G5"); ws["A5"].value = f"{iso_to_display(fd)} to {iso_to_display(td)}"; ws["A5"].alignment = _CTR
 
-    r = 10
+    r = 7
     for i, h in enumerate(["Date","To/By","Particulars","Vch Type","Vch No.","Debit","Credit"], 1):
         c = ws.cell(row=r, column=i, value=h); c.font=_BOLD; c.fill=_FILL_HDR; c.border=_BOX; c.alignment=_CTR
     r += 1
