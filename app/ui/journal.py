@@ -9,6 +9,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 
 from .. import database
 from .common import fmt_amt
+from . import party_combo
 
 
 VOUCHER_TYPES = [
@@ -45,7 +46,19 @@ class JournalPage(QtWidgets.QWidget):
 
         self.tbl = QtWidgets.QTableWidget(0, 5)
         self.tbl.setHorizontalHeaderLabels(["Dr/Cr", "Party / Ledger", "Particulars", "Debit", "Credit"])
-        self.tbl.horizontalHeader().setStretchLastSection(True)
+        hh = self.tbl.horizontalHeader()
+        hh.setMinimumSectionSize(90)
+        hh.setSectionResizeMode(0, QtWidgets.QHeaderView.ResizeToContents)
+        hh.setSectionResizeMode(1, QtWidgets.QHeaderView.Stretch)
+        hh.setSectionResizeMode(2, QtWidgets.QHeaderView.Stretch)
+        hh.setSectionResizeMode(3, QtWidgets.QHeaderView.ResizeToContents)
+        hh.setSectionResizeMode(4, QtWidgets.QHeaderView.ResizeToContents)
+        self.tbl.setColumnWidth(0, 110)
+        self.tbl.setColumnWidth(3, 140)
+        self.tbl.setColumnWidth(4, 140)
+        self.tbl.verticalHeader().setDefaultSectionSize(40)
+        self.tbl.verticalHeader().setVisible(False)
+        self.tbl.setAlternatingRowColors(True)
         root.addWidget(self.tbl, 1)
 
         btns = QtWidgets.QHBoxLayout()
@@ -76,10 +89,9 @@ class JournalPage(QtWidgets.QWidget):
     def _add_row(self):
         i = self.tbl.rowCount(); self.tbl.insertRow(i)
         drcr = QtWidgets.QComboBox(); drcr.addItems(["To (Dr)", "By (Cr)"])
+        drcr.setMinimumHeight(32)
         self.tbl.setCellWidget(i, 0, drcr)
-        party = QtWidgets.QComboBox(); party.setEditable(True)
-        for pid, name in self._parties():
-            party.addItem(name, pid)
+        party = party_combo.make_party_combo(include_direct_row=False)
         self.tbl.setCellWidget(i, 1, party)
         self.tbl.setItem(i, 2, QtWidgets.QTableWidgetItem(""))
         for col in (3, 4):
@@ -114,13 +126,8 @@ class JournalPage(QtWidgets.QWidget):
             if d == 0 and c == 0: continue
             drcr_w: QtWidgets.QComboBox = self.tbl.cellWidget(r, 0)  # type: ignore
             party_w: QtWidgets.QComboBox = self.tbl.cellWidget(r, 1)  # type: ignore
-            party_id = party_w.currentData()
-            name = party_w.currentText().strip()
-            if party_id is None and name:
-                cur = db.execute(
-                    "INSERT INTO parties(party_name,party_type,default_credit_days,is_active) "
-                    "VALUES(?, 'RA_OTHER', 15, 1)", (name,))
-                party_id = cur.lastrowid
+            party_id = party_combo.resolve_or_prompt(
+                party_w, default_type="RA_OTHER", parent=self, allow_empty=True)
             rows.append({
                 "to_by": "To" if drcr_w.currentIndex() == 0 else "By",
                 "party_id": party_id,

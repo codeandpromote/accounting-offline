@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import date, datetime
 from PySide6 import QtCore, QtGui, QtWidgets
 
-from .. import database, security, session
+from .. import database, security, session, usb_watch
 from .dashboard import DashboardPage
 from .cashbook import CashBookPage
 from .sales_receipts import SalesReceiptsPage
@@ -63,6 +63,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._build_pages()
         self.toasts = ToastStack(self)
         self._wire_idle_lock()
+        self._wire_usb_watchdog()
 
         self.statusBar().showMessage(
             f"Secure session · USB {security.read_config().get('volume_serial','?')} · "
@@ -276,6 +277,29 @@ class MainWindow(QtWidgets.QMainWindow):
     def _reset_idle(self):
         if hasattr(self, "_idle_timer"):
             self._idle_timer.start(self._idle_ms)
+
+    # ---------- USB-unplug watchdog ----------
+    def _wire_usb_watchdog(self):
+        self._usb = usb_watch.USBWatcher(interval_ms=2000, parent=self)
+        self._usb.drive_lost.connect(self._on_drive_lost)
+        self._usb.start()
+
+    def _on_drive_lost(self, reason: str):
+        # Stop idle timer so it can't fire mid-shutdown
+        if hasattr(self, "_idle_timer"):
+            self._idle_timer.stop()
+        try:
+            db = database.current()
+            if db is not None:
+                db.close()
+        except Exception:
+            pass
+        QtWidgets.QMessageBox.critical(
+            self, "Drive removed",
+            "The pendrive appears to have been removed.\n\n"
+            f"{reason}\n\nThe application will close to protect your data.\n"
+            "Please reconnect the drive and relaunch.")
+        QtWidgets.QApplication.instance().quit()
 
     def _lock_now(self):
         from .login import LoginDialog

@@ -6,6 +6,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 
 from .. import database
 from .common import fmt_amt, iso_to_display
+from . import party_combo
 
 
 class DiscountWidget(QtWidgets.QWidget):
@@ -77,7 +78,7 @@ class SalesReceiptsPage(QtWidgets.QWidget):
         w = QtWidgets.QWidget(); f = QtWidgets.QFormLayout(w)
         self.s_date = QtWidgets.QDateEdit(QtCore.QDate.currentDate()); self.s_date.setCalendarPopup(True); self.s_date.setDisplayFormat("dd-MMM-yy")
         self.s_company = QtWidgets.QComboBox()
-        self.s_party = QtWidgets.QComboBox(); self.s_party.setEditable(True)
+        self.s_party = party_combo.make_party_combo(include_direct_row=False)
         self.s_ref = QtWidgets.QLineEdit(); self.s_ref.setPlaceholderText("e.g. TPPL/1150/26-27")
         self.s_taxable = QtWidgets.QDoubleSpinBox(); self.s_taxable.setRange(0, 1e12); self.s_taxable.setDecimals(2); self.s_taxable.setGroupSeparatorShown(True)
         self.s_rate = QtWidgets.QDoubleSpinBox(); self.s_rate.setRange(0, 28); self.s_rate.setDecimals(2); self.s_rate.setSuffix(" %"); self.s_rate.setValue(18.0)
@@ -157,9 +158,7 @@ class SalesReceiptsPage(QtWidgets.QWidget):
         for attr in ("s_party", "r_party", "p_party"):
             cb = getattr(self, attr, None)
             if cb is None: continue
-            cb.clear()
-            for r in parties:
-                cb.addItem(r["party_name"], r["party_id"])
+            party_combo.reload_parties(cb, include_direct_row=False)
         rb = getattr(self, "r_bank", None)
         if rb is not None:
             rb.clear()
@@ -179,13 +178,10 @@ class SalesReceiptsPage(QtWidgets.QWidget):
             QtWidgets.QMessageBox.warning(self, "Amount", "Taxable amount must be > 0"); return
         dmode, dval, damt = self.s_disc.info()
         net = gross - damt
-        party_id = self.s_party.currentData()
-        if party_id is None and self.s_party.currentText().strip():
-            cur = db.execute(
-                "INSERT INTO parties(party_name,party_type,default_credit_days,is_active) "
-                "VALUES(?, 'DEBTOR', ?, 1)",
-                (self.s_party.currentText().strip(), self.s_credit_days.value()))
-            party_id = cur.lastrowid
+        party_id = party_combo.resolve_or_prompt(
+            self.s_party, default_type="DEBTOR", parent=self)
+        if party_id is None:
+            QtWidgets.QMessageBox.warning(self, "Party", "Pick or add a party first."); return
         comp_id = self.s_company.currentData()
         iso = self.s_date.date().toString("yyyy-MM-dd")
         due = self.s_date.date().addDays(self.s_credit_days.value()).toString("yyyy-MM-dd")
@@ -245,7 +241,7 @@ class SalesReceiptsPage(QtWidgets.QWidget):
         self.r_date = QtWidgets.QDateEdit(QtCore.QDate.currentDate()); self.r_date.setCalendarPopup(True); self.r_date.setDisplayFormat("dd-MMM-yy")
         self.r_company = QtWidgets.QComboBox()
         self.r_vch_no = QtWidgets.QLineEdit()
-        self.r_party = QtWidgets.QComboBox(); self.r_party.setEditable(True)
+        self.r_party = party_combo.make_party_combo(include_direct_row=False)
         self.r_bank = QtWidgets.QComboBox(); self.r_bank.setEditable(True)
         self.r_amount = QtWidgets.QDoubleSpinBox(); self.r_amount.setRange(0, 1e12); self.r_amount.setDecimals(2); self.r_amount.setGroupSeparatorShown(True)
         self.r_disc = DiscountWidget()
@@ -338,7 +334,10 @@ class SalesReceiptsPage(QtWidgets.QWidget):
         if amt <= 0:
             QtWidgets.QMessageBox.warning(self, "Amount", "Enter amount > 0"); return
         dmode, dval, damt = self.r_disc.info()
-        party_id = self.r_party.currentData()
+        party_id = party_combo.resolve_or_prompt(
+            self.r_party, default_type="DEBTOR", parent=self)
+        if party_id is None:
+            QtWidgets.QMessageBox.warning(self, "Party", "Pick or add a party first."); return
         comp_id = self.r_company.currentData()
         iso = self.r_date.date().toString("yyyy-MM-dd")
         with db.tx():
@@ -393,7 +392,7 @@ class SalesReceiptsPage(QtWidgets.QWidget):
         w = QtWidgets.QWidget(); f = QtWidgets.QFormLayout(w)
         self.p_date = QtWidgets.QDateEdit(QtCore.QDate.currentDate()); self.p_date.setCalendarPopup(True); self.p_date.setDisplayFormat("dd-MMM-yy")
         self.p_company = QtWidgets.QComboBox()
-        self.p_party = QtWidgets.QComboBox(); self.p_party.setEditable(True)
+        self.p_party = party_combo.make_party_combo(include_direct_row=False)
         self.p_ref = QtWidgets.QLineEdit(); self.p_ref.setPlaceholderText("Vendor's bill / invoice #")
         self.p_taxable = QtWidgets.QDoubleSpinBox(); self.p_taxable.setRange(0, 1e12); self.p_taxable.setDecimals(2); self.p_taxable.setGroupSeparatorShown(True)
         self.p_rate = QtWidgets.QDoubleSpinBox(); self.p_rate.setRange(0, 28); self.p_rate.setDecimals(2); self.p_rate.setSuffix(" %"); self.p_rate.setValue(18.0)
@@ -453,13 +452,10 @@ class SalesReceiptsPage(QtWidgets.QWidget):
         if taxable <= 0:
             QtWidgets.QMessageBox.warning(self, "Amount", "Taxable amount must be > 0"); return
         gross = self.p_gross.value()
-        party_id = self.p_party.currentData()
-        if party_id is None and self.p_party.currentText().strip():
-            cur = db.execute(
-                "INSERT INTO parties(party_name,party_type,default_credit_days,is_active) "
-                "VALUES(?, 'VENDOR', ?, 1)",
-                (self.p_party.currentText().strip(), self.p_credit_days.value()))
-            party_id = cur.lastrowid
+        party_id = party_combo.resolve_or_prompt(
+            self.p_party, default_type="VENDOR", parent=self)
+        if party_id is None:
+            QtWidgets.QMessageBox.warning(self, "Party", "Pick or add a party first."); return
         comp_id = self.p_company.currentData()
         iso = self.p_date.date().toString("yyyy-MM-dd")
         due = self.p_date.date().addDays(self.p_credit_days.value()).toString("yyyy-MM-dd")

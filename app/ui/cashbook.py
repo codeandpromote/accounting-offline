@@ -7,6 +7,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 
 from .. import database
 from .common import fmt_amt
+from . import party_combo
 
 
 SECTIONS = ["MAIN CASH SHEET", "HDFC TPPL", "HDFC SPPL", "HDFC MPI",
@@ -31,7 +32,7 @@ class CashBookPage(QtWidgets.QWidget):
         self.e_company = QtWidgets.QComboBox()
         self.e_section = QtWidgets.QComboBox(); self.e_section.addItems(SECTIONS)
         self.e_mode    = QtWidgets.QComboBox(); self.e_mode.addItems(MODES)
-        self.e_party   = QtWidgets.QComboBox(); self.e_party.setEditable(True)
+        self.e_party   = party_combo.make_party_combo(include_direct_row=True)
         self.e_sub     = QtWidgets.QLineEdit(); self.e_sub.setPlaceholderText("Remarks / sub-account")
         self.e_ref     = QtWidgets.QLineEdit(); self.e_ref.setPlaceholderText("Voucher / Cheque / RTGS ref.")
         self.e_amount  = QtWidgets.QDoubleSpinBox(); self.e_amount.setRange(0, 1e12); self.e_amount.setDecimals(2)
@@ -95,9 +96,7 @@ class CashBookPage(QtWidgets.QWidget):
         self.e_company.clear()
         for r in db.fetchall("SELECT company_id, short_code FROM companies WHERE is_active=1"):
             self.e_company.addItem(r["short_code"], r["company_id"])
-        self.e_party.clear()
-        for r in db.fetchall("SELECT party_id, party_name FROM parties ORDER BY party_name"):
-            self.e_party.addItem(r["party_name"], r["party_id"])
+        party_combo.reload_parties(self.e_party, include_direct_row=True)
 
     def _save_entry(self):
         from .. import session
@@ -113,13 +112,14 @@ class CashBookPage(QtWidgets.QWidget):
             if ok != QtWidgets.QMessageBox.Yes: return
         is_in = self.e_flow.currentIndex() == 0
         vtype = "CASH_IN" if is_in else "CASH_OUT"
-        party_name = self.e_party.currentText().strip()
-        party_id = self.e_party.currentData()
-        if party_id is None and party_name:
-            cur = db.execute(
-                "INSERT INTO parties(party_name,alias_name,party_type,default_credit_days,is_active) "
-                "VALUES(?,?,?,15,1)", (party_name, "", "RA_OTHER"))
-            party_id = cur.lastrowid
+        name = self.e_party.currentText().strip()
+        if not name or name == "— Direct / No party —":
+            party_id = None
+        else:
+            party_id = party_combo.resolve_or_prompt(
+                self.e_party, default_type="RA_OTHER", parent=self, allow_empty=True)
+            if party_id is None:
+                return  # user cancelled add-new
 
         db.execute(
             "INSERT INTO vouchers(company_id,voucher_date,voucher_type,voucher_no,"

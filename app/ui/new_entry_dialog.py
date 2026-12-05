@@ -21,6 +21,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 
 from .. import database
 from .theme import TOKENS, soft
+from . import party_combo
 
 
 # (code, label, voucher_type, default section, accent, help text)
@@ -29,7 +30,7 @@ TX_TYPES = [
      "Money In adds to your Daily Cash Flow and reduces the selected party's Receivable balance."),
     ("MONEY_OUT", "Money Out",  "CASH_OUT", "EXPENSES",        TOKENS["danger"],
      "Money Out reduces your Daily Cash Flow and reduces the selected party's Payable balance."),
-    ("SALE",      "Sale",       "SALES",    "01.Sales",        TOKENS["primary"],
+    ("SALE",      "Sale",       "SALES",    "SALES",           TOKENS["primary"],
      "Sale records a credit sale and increases the selected party's Receivable balance."),
     ("PURCHASE",  "Purchase",   "PAYMENT",  "PURCHASE",        TOKENS["warning"],
      "Purchase records a credit purchase and increases the selected party's Payable balance."),
@@ -199,7 +200,8 @@ class NewEntryDialog(QtWidgets.QDialog):
         self.amount.setMinimumHeight(34); self.amount.setPrefix("₹ ")
         _add_row(0, "Date", self.date, "Amount (₹)", self.amount)
 
-        self.party = QtWidgets.QComboBox(); self.party.setEditable(True); self.party.setMinimumHeight(34)
+        self.party = party_combo.make_party_combo(include_direct_row=True)
+        self.party.setMinimumHeight(34)
         self.mode  = QtWidgets.QComboBox()
         self.mode.addItems(["Cash", "HDFC", "Cheque", "Party RTGS", "NEFT/UPI"])
         self.mode.setMinimumHeight(34)
@@ -248,10 +250,7 @@ class NewEntryDialog(QtWidgets.QDialog):
             idx = self.company_combo.findData(self._company_id)
             if idx >= 0: self.company_combo.setCurrentIndex(idx)
 
-        self.party.clear()
-        self.party.addItem("— Direct / No party —", None)
-        for r in db.fetchall("SELECT party_id, party_name FROM parties ORDER BY party_name"):
-            self.party.addItem(r["party_name"], r["party_id"])
+        party_combo.reload_parties(self.party, include_direct_row=True)
 
     def _open_company_picker(self):
         dlg = CompanyPickerDialog(self, current_id=self.company_combo.currentData())
@@ -279,14 +278,16 @@ class NewEntryDialog(QtWidgets.QDialog):
             QtWidgets.QMessageBox.warning(self, "Company", "Select a company first."); return
 
         db = database.current()
-        party_id = self.party.currentData()
+        default_type = ("DEBTOR" if code == "SALE"
+                        else "VENDOR" if code == "PURCHASE" else "RA_OTHER")
         name = self.party.currentText().strip()
-        if party_id is None and name and name != "— Direct / No party —":
-            cur = db.execute(
-                "INSERT INTO parties(party_name,party_type,default_credit_days,is_active) "
-                "VALUES(?, ?, 15, 1)",
-                (name, "DEBTOR" if code == "SALE" else "VENDOR" if code == "PURCHASE" else "RA_OTHER"))
-            party_id = cur.lastrowid
+        if not name or name == "— Direct / No party —":
+            party_id = None
+        else:
+            party_id = party_combo.resolve_or_prompt(
+                self.party, default_type=default_type, parent=self, allow_empty=True)
+            if party_id is None:
+                return  # user cancelled add-new
 
         iso = self.date.date().toString("yyyy-MM-dd")
         with db.tx():
@@ -310,7 +311,7 @@ class NewEntryDialog(QtWidgets.QDialog):
                 db.execute(
                     "INSERT INTO voucher_ledger_lines(voucher_id,company_id,entry_date,"
                     "party_id,to_by,particulars,vch_type_label,vch_no,debit,credit) "
-                    "VALUES(?,?,?,?,'To','IGST SALES','01.Sales',?,?,0)",
+                    "VALUES(?,?,?,?,'To','IGST SALES','Sales',?,?,0)",
                     (vid, comp_id, iso, party_id, self.ref.text().strip(), amt))
             db.log("ADMIN", "CREATE", "voucher", str(vid),
                    {"type": vtype, "amount": amt, "via": "NewEntryDialog"})
