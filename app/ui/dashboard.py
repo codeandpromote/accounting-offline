@@ -504,7 +504,7 @@ class DashboardPage(QtWidgets.QWidget):
                               "WHERE v.voucher_type='SALES' "
                               "AND v.voucher_date BETWEEN :fd AND :td " + cf, params)["n"]
         purch   = db.fetchone("SELECT COALESCE(SUM(net_amount),0) AS n FROM vouchers v "
-                              "WHERE v.voucher_type='PAYMENT' "
+                              "WHERE v.voucher_type='PURCHASE' "
                               "AND v.voucher_date BETWEEN :fd AND :td " + cf, params)["n"]
         opening = db.fetchone(
             "SELECT COALESCE(SUM(opening_cash),0) AS n FROM companies "

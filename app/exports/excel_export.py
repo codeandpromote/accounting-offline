@@ -258,11 +258,20 @@ def _cash_sheet_data(iso_date: str) -> dict:
          "payment_sections": [(section_title, [(party, amount)])]}
     """
     db = database.current()
+    # Opening = companies.opening_cash + all prior-date cash movement.
+    # Same formula as reports._cash_balance() so Cash Sheet, Dashboard and
+    # the Cash Book "balance brought forward" all agree.
     opening = 0.0
     try:
-        row = db.fetchone(
-            "SELECT COALESCE(SUM(opening_balance),0) AS o FROM bank_accounts")
-        opening = float(row["o"]) if row else 0.0
+        base = db.fetchone(
+            "SELECT COALESCE(SUM(opening_cash),0) AS v FROM companies")["v"]
+        prior = db.fetchone(
+            "SELECT COALESCE(SUM(CASE "
+            "  WHEN voucher_type IN ('CASH_IN','RECEIPT') THEN gross_amount "
+            "  WHEN voucher_type IN ('CASH_OUT','PAYMENT') THEN -gross_amount "
+            "  ELSE 0 END),0) AS v "
+            "FROM vouchers WHERE voucher_date < ?", (iso_date,))["v"]
+        opening = float(base) + float(prior)
     except Exception:
         opening = 0.0
     rows = db.fetchall(

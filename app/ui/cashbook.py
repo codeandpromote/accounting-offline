@@ -125,17 +125,35 @@ class CashBookPage(QtWidgets.QWidget):
             if party_id is None:
                 return  # user cancelled add-new
 
-        db.execute(
-            "INSERT INTO vouchers(company_id,voucher_date,voucher_type,voucher_no,"
-            "party_id,bank_account_id,payment_mode,sub_section,gross_amount,"
-            "discount_type,discount_value,discount_amount,net_amount,due_date,"
-            "narration,created_by,created_at) "
-            "VALUES(?,?,?,?,?,NULL,?,?,?,?,0,0,?,NULL,?,?,?)",
-            (self.e_company.currentData(),
-             self.e_date.date().toString("yyyy-MM-dd"),
-             vtype, self.e_ref.text().strip(), party_id,
-             self.e_mode.currentText(), self.e_section.currentText(),
-             amt, "NONE", amt, self.e_sub.text().strip(), session.user(), int(time.time())))
+        comp_id = self.e_company.currentData()
+        iso = self.e_date.date().toString("yyyy-MM-dd")
+        with db.tx():
+            cur = db.execute(
+                "INSERT INTO vouchers(company_id,voucher_date,voucher_type,voucher_no,"
+                "party_id,bank_account_id,payment_mode,sub_section,gross_amount,"
+                "discount_type,discount_value,discount_amount,net_amount,due_date,"
+                "narration,created_by,created_at) "
+                "VALUES(?,?,?,?,?,NULL,?,?,?,?,0,0,?,NULL,?,?,?)",
+                (comp_id, iso, vtype, self.e_ref.text().strip(), party_id,
+                 self.e_mode.currentText(), self.e_section.currentText(),
+                 amt, "NONE", amt, self.e_sub.text().strip(), session.user(), int(time.time())))
+            vid = cur.lastrowid
+            # Post a party-ledger line so the voucher shows up in the party's
+            # ledger as well as the Cash Sheet. Only emitted when a party is
+            # attached; "— Direct / No party —" rows remain cash-only.
+            if party_id is not None:
+                particulars = self.e_sub.text().strip() or self.e_section.currentText()
+                vch_label = "Cash In" if is_in else "Cash Out"
+                if is_in:
+                    debit, credit, to_by = amt, 0, "To"
+                else:
+                    debit, credit, to_by = 0, amt, "By"
+                db.execute(
+                    "INSERT INTO voucher_ledger_lines(voucher_id,company_id,entry_date,"
+                    "party_id,to_by,particulars,vch_type_label,vch_no,debit,credit) "
+                    "VALUES(?,?,?,?,?,?,?,?,?,?)",
+                    (vid, comp_id, iso, party_id, to_by, particulars, vch_label,
+                     self.e_ref.text().strip(), debit, credit))
         db.log(session.user(), "CREATE", "voucher", "", {"type": vtype, "amount": amt})
         if hasattr(self.main, "toasts"):
             self.main.toasts.show(f"Cash entry saved ({vtype.replace('_',' ')}) · {amt:,.2f}", "success")
