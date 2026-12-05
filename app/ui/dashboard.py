@@ -276,6 +276,7 @@ class DashboardPage(QtWidgets.QWidget):
         t.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
         t.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
         t.setShowGrid(False)
+        t.setSortingEnabled(True)
         t.setMinimumHeight(220)
         return t
 
@@ -412,6 +413,7 @@ class DashboardPage(QtWidgets.QWidget):
               r["voucher_type"], fmt_amt(r["gross_amount"])) for r in recent])
 
     def _fill_table(self, t: QtWidgets.QTableWidget, rows):
+        t.setSortingEnabled(False)
         t.setRowCount(0)
         for row in rows:
             i = t.rowCount(); t.insertRow(i)
@@ -419,7 +421,11 @@ class DashboardPage(QtWidgets.QWidget):
                 it = QtWidgets.QTableWidgetItem(v)
                 if j == len(row) - 1:
                     it.setTextAlignment(QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
+                    # numeric sort on the amount column
+                    try: it.setData(QtCore.Qt.UserRole, float(str(v).replace(",", "")))
+                    except (ValueError, TypeError): pass
                 t.setItem(i, j, it)
+        t.setSortingEnabled(True)
 
     # ---------- Charts ----------
     def _chart_daily(self, db, comp, fd, td):

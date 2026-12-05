@@ -22,10 +22,24 @@ class _TableAdmin(QtWidgets.QWidget):
         layout = QtWidgets.QVBoxLayout(self)
         layout.addWidget(QtWidgets.QLabel(f"<h3>{title}</h3>"))
 
+        search_row = QtWidgets.QHBoxLayout()
+        search_row.addWidget(QtWidgets.QLabel("Search:"))
+        self.search = QtWidgets.QLineEdit()
+        self.search.setPlaceholderText("Type to filter rows…")
+        self.search.setClearButtonEnabled(True)
+        self.search.setMinimumWidth(240)
+        self.search.textChanged.connect(self._apply_search)
+        search_row.addWidget(self.search); search_row.addStretch(1)
+        self.row_count_lbl = QtWidgets.QLabel("")
+        search_row.addWidget(self.row_count_lbl)
+        layout.addLayout(search_row)
+
         self.tbl = QtWidgets.QTableWidget(0, len(columns))
         self.tbl.setHorizontalHeaderLabels([c[1] for c in columns])
         self.tbl.horizontalHeader().setStretchLastSection(True)
         self.tbl.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
+        self.tbl.setSortingEnabled(True)
+        self.tbl.setAlternatingRowColors(True)
         self.tbl.cellClicked.connect(self._on_select)
         layout.addWidget(self.tbl, 2)
 
@@ -47,13 +61,38 @@ class _TableAdmin(QtWidgets.QWidget):
     def reload(self):
         db = database.current()
         rows = db.fetchall(self.select_sql)
+        self.tbl.setSortingEnabled(False)
         self.tbl.setRowCount(0)
         for r in rows:
             i = self.tbl.rowCount(); self.tbl.insertRow(i)
             for j, (col_name, _) in enumerate(self.columns):
                 val = r[col_name] if col_name in r.keys() else ""
-                self.tbl.setItem(i, j, QtWidgets.QTableWidgetItem(str(val) if val is not None else ""))
+                item = QtWidgets.QTableWidgetItem()
+                # Numeric sort when value is a number
+                if isinstance(val, (int, float)) and not isinstance(val, bool):
+                    item.setData(QtCore.Qt.DisplayRole, float(val))
+                else:
+                    item.setText(str(val) if val is not None else "")
+                self.tbl.setItem(i, j, item)
             self.tbl.item(i, 0).setData(QtCore.Qt.UserRole, r[self.columns[0][0]])
+        self.tbl.setSortingEnabled(True)
+        self._apply_search(self.search.text())
+
+    def _apply_search(self, text: str):
+        """Hide rows that don't contain `text` in any column (case-insensitive)."""
+        q = (text or "").strip().lower()
+        visible = 0
+        for i in range(self.tbl.rowCount()):
+            if not q:
+                self.tbl.setRowHidden(i, False); visible += 1; continue
+            match = False
+            for j in range(self.tbl.columnCount()):
+                it = self.tbl.item(i, j)
+                if it and q in it.text().lower():
+                    match = True; break
+            self.tbl.setRowHidden(i, not match)
+            if match: visible += 1
+        self.row_count_lbl.setText(f"{visible} row{'s' if visible != 1 else ''}")
 
     def _on_select(self, row, _col):
         _id = self.tbl.item(row, 0).data(QtCore.Qt.UserRole)
@@ -360,15 +399,59 @@ class MastersPage(QtWidgets.QWidget):
         v.addWidget(box3)
 
         box4 = QtWidgets.QGroupBox("Danger zone")
-        d4 = QtWidgets.QHBoxLayout(box4)
+        d4 = QtWidgets.QVBoxLayout(box4)
+        d4.addWidget(QtWidgets.QLabel(
+            "<span style='color:#b91c1c'>⚠ Destructive operations. "
+            "A fresh backup to <code>backups/</code> is taken automatically before each.</span>"))
+        d4.addWidget(QtWidgets.QLabel(
+            "<b>Reset to sample data</b> — removes vouchers, bills, allocations; "
+            "re-seeds original data. Keeps companies/parties/banks/users."))
+        brow1 = QtWidgets.QHBoxLayout()
         breset = QtWidgets.QPushButton("Reset to sample data")
-        breset.setStyleSheet("background:#b91c1c;color:white;")
+        breset.setStyleSheet("background:#b91c1c;color:white;padding:6px 14px;")
         breset.clicked.connect(self._reset_to_sample)
-        d4.addWidget(breset); d4.addStretch(1)
+        brow1.addWidget(breset); brow1.addStretch(1)
+        d4.addLayout(brow1)
+
+        d4.addWidget(QtWidgets.QLabel(
+            "<b>Flush all transactions</b> — delete every voucher, ledger line, "
+            "pending bill and allocation. Keeps companies, parties, banks, users and "
+            "audit log."))
+        brow2 = QtWidgets.QHBoxLayout()
+        bflush_tx = QtWidgets.QPushButton("Flush all transactions")
+        bflush_tx.setStyleSheet("background:#b91c1c;color:white;padding:6px 14px;")
+        bflush_tx.clicked.connect(self._flush_transactions)
+        brow2.addWidget(bflush_tx); brow2.addStretch(1)
+        d4.addLayout(brow2)
+
+        d4.addWidget(QtWidgets.QLabel(
+            "<b>Flush ALL data (empty database)</b> — remove everything: masters, "
+            "transactions, users, audit log. You will be redirected back to first-run "
+            "setup on next launch."))
+        brow3 = QtWidgets.QHBoxLayout()
+        bflush_all = QtWidgets.QPushButton("Flush ALL data (empty DB)")
+        bflush_all.setStyleSheet("background:#7f1d1d;color:white;padding:6px 14px;font-weight:700;")
+        bflush_all.clicked.connect(self._flush_everything)
+        brow3.addWidget(bflush_all); brow3.addStretch(1)
+        d4.addLayout(brow3)
+
         v.addWidget(box4)
 
         v.addStretch(1)
         return w
+
+    def _auto_backup(self, tag: str) -> str | None:
+        """Take an encrypted backup before destructive ops. Returns the path."""
+        try:
+            import shutil, datetime as _dt
+            src = paths.db_path()
+            if not os.path.exists(src): return None
+            stamp = _dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+            dest = os.path.join(paths.backups_dir(), f"pre-{tag}-{stamp}.db.enc")
+            shutil.copyfile(src, dest)
+            return dest
+        except Exception:
+            return None
 
     def _reset_to_sample(self):
         from .. import seed_data
@@ -382,6 +465,7 @@ class MastersPage(QtWidgets.QWidget):
         text, ok = QtWidgets.QInputDialog.getText(self, "Final confirmation",
             "Type RESET to continue:")
         if not ok or text.strip() != "RESET": return
+        backup = self._auto_backup("reset")
         db = database.current()
         try:
             with db.tx():
@@ -391,11 +475,74 @@ class MastersPage(QtWidgets.QWidget):
                 db.execute("DELETE FROM vouchers")
                 db.execute("DELETE FROM app_meta WHERE key='seeded'")
             seed_data.seed_all(db, user="ADMIN")
-            db.log("ADMIN", "RESET_SAMPLE", "database", "", {})
+            db.log("ADMIN", "RESET_SAMPLE", "database", "", {"backup": backup or ""})
             QtWidgets.QMessageBox.information(self, "Done",
-                "Database reset to sample data. Please go to Dashboard to see the fresh state.")
+                f"Database reset to sample data.\n"
+                + (f"Backup saved: {backup}" if backup else ""))
         except Exception as e:
             QtWidgets.QMessageBox.critical(self, "Reset failed", str(e))
+
+    def _flush_transactions(self):
+        reply = QtWidgets.QMessageBox.question(
+            self, "Flush all transactions",
+            "This will DELETE every voucher, ledger line, pending bill and allocation "
+            "in the current company database.\n\n"
+            "KEPT: companies, parties, bank accounts, users, audit log.\n\n"
+            "A backup of the current DB is written to backups/ first. Continue?",
+            QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No, QtWidgets.QMessageBox.No)
+        if reply != QtWidgets.QMessageBox.Yes: return
+        text, ok = QtWidgets.QInputDialog.getText(self, "Final confirmation",
+            "Type FLUSH TRANSACTIONS to continue:")
+        if not ok or text.strip().upper() != "FLUSH TRANSACTIONS": return
+        backup = self._auto_backup("flush-tx")
+        db = database.current()
+        try:
+            with db.tx():
+                db.execute("DELETE FROM bill_allocations")
+                db.execute("DELETE FROM pending_bills")
+                db.execute("DELETE FROM voucher_ledger_lines")
+                db.execute("DELETE FROM vouchers")
+                db.execute("DELETE FROM party_opening_balances")
+                db.execute("DELETE FROM app_meta WHERE key='seeded'")
+            db.log("ADMIN", "FLUSH_TX", "database", "", {"backup": backup or ""})
+            QtWidgets.QMessageBox.information(self, "Done",
+                "All transactions removed.\n"
+                + (f"Backup saved: {backup}" if backup else ""))
+        except Exception as e:
+            QtWidgets.QMessageBox.critical(self, "Flush failed", str(e))
+
+    def _flush_everything(self):
+        reply = QtWidgets.QMessageBox.question(
+            self, "Flush ALL data — empty the database",
+            "⚠ This removes EVERYTHING in the database: companies, parties, bank "
+            "accounts, users, vouchers, bills, allocations, audit log.\n\n"
+            "After this the app will quit. On next launch the database and the "
+            "security config (config.json) are gone, so you'll go through first-run "
+            "setup again (new master password + PIN).\n\n"
+            "A backup is written to backups/. This CANNOT be undone from inside the app.\n\n"
+            "Really flush everything?",
+            QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No, QtWidgets.QMessageBox.No)
+        if reply != QtWidgets.QMessageBox.Yes: return
+        text, ok = QtWidgets.QInputDialog.getText(self, "Final confirmation",
+            "Type ERASE EVERYTHING to continue:")
+        if not ok or text.strip().upper() != "ERASE EVERYTHING": return
+        backup = self._auto_backup("flush-all")
+        db = database.current()
+        try:
+            db.log("ADMIN", "FLUSH_ALL", "database", "", {"backup": backup or ""})
+            db.close()
+            # Remove the DB file, the config, and the error log so the app
+            # restarts as if it was never set up.
+            for p in (paths.db_path(), paths.config_path(), _debug.log_path()):
+                try: os.remove(p)
+                except OSError: pass
+            QtWidgets.QMessageBox.information(
+                self, "Database flushed",
+                f"All data erased. Backup saved to:\n{backup}\n\n"
+                "The app will now quit. Restart it to go through first-run setup again.")
+            QtWidgets.QApplication.instance().quit()
+        except Exception as e:
+            QtWidgets.QMessageBox.critical(self, "Flush failed", str(e))
 
     def _open_error_log(self):
         p = _debug.log_path()
@@ -497,11 +644,35 @@ class MastersPage(QtWidgets.QWidget):
     # ---- audit log ----
     def _audit_tab(self):
         w = QtWidgets.QWidget(); v = QtWidgets.QVBoxLayout(w)
+
+        search_row = QtWidgets.QHBoxLayout()
+        search_row.addWidget(QtWidgets.QLabel("Search:"))
+        q = QtWidgets.QLineEdit(); q.setPlaceholderText("user / action / entity…"); q.setClearButtonEnabled(True)
+        q.setMinimumWidth(260)
+        search_row.addWidget(q); search_row.addStretch(1)
+        v.addLayout(search_row)
+
         tbl = QtWidgets.QTableWidget(0, 6)
         tbl.setHorizontalHeaderLabels(["Time","User","Action","Entity","ID","Details"])
         tbl.horizontalHeader().setStretchLastSection(True)
+        tbl.setSortingEnabled(True)
+        tbl.setAlternatingRowColors(True)
         v.addWidget(tbl, 1)
+
+        def _apply_filter(text: str):
+            t = (text or "").strip().lower()
+            for i in range(tbl.rowCount()):
+                if not t:
+                    tbl.setRowHidden(i, False); continue
+                hit = False
+                for j in range(tbl.columnCount()):
+                    it = tbl.item(i, j)
+                    if it and t in it.text().lower(): hit = True; break
+                tbl.setRowHidden(i, not hit)
+        q.textChanged.connect(_apply_filter)
+
         def reload():
+            tbl.setSortingEnabled(False)
             tbl.setRowCount(0)
             for r in database.current().fetchall(
                 "SELECT * FROM audit_logs ORDER BY log_id DESC LIMIT 500"):
@@ -512,6 +683,8 @@ class MastersPage(QtWidgets.QWidget):
                 tbl.setItem(i, 3, QtWidgets.QTableWidgetItem(r["entity_type"] or ""))
                 tbl.setItem(i, 4, QtWidgets.QTableWidgetItem(str(r["entity_id"] or "")))
                 tbl.setItem(i, 5, QtWidgets.QTableWidgetItem(r["details_json"] or ""))
+            tbl.setSortingEnabled(True)
+            _apply_filter(q.text())
         row = QtWidgets.QHBoxLayout()
         b = QtWidgets.QPushButton("Refresh"); b.clicked.connect(reload); row.addWidget(b)
         bx = QtWidgets.QPushButton("Export CSV"); bx.clicked.connect(self._export_audit_csv); row.addWidget(bx)

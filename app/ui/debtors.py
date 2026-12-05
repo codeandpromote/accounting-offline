@@ -94,6 +94,7 @@ class DebtorsPage(QtWidgets.QWidget):
         self.footer.setStyleSheet(f"color: {TOKENS['text']}; font-weight:600; padding: 6px;")
         root.addWidget(self.footer)
 
+        self._filter_cid = None
         QtCore.QTimer.singleShot(0, self._reload)
 
     def _badge_for(self, od: int, dc: str) -> tuple[str, str]:
@@ -113,14 +114,17 @@ class DebtorsPage(QtWidgets.QWidget):
         q = self.q.text().strip().lower()
 
         where = ["b.status <> 'SETTLED'"]
+        params: list = []
         if type_sel == 1: where.append("b.dr_cr = 'Dr'")
         elif type_sel == 2: where.append("b.dr_cr = 'Cr'")
+        if self._filter_cid is not None:
+            where.append("b.company_id = ?"); params.append(self._filter_cid)
         rows = db.fetchall(
             "SELECT p.party_name, p.address, b.bill_date, b.ref_no, b.opening_amount, "
             "       b.pending_amount, b.dr_cr, b.due_date "
             "FROM pending_bills b JOIN parties p ON p.party_id=b.party_id "
             "WHERE " + " AND ".join(where) +
-            " ORDER BY p.party_name, b.bill_date")
+            " ORDER BY p.party_name, b.bill_date", tuple(params))
 
         # Aging totals
         bucket_tot = [0.0] * len(_AGING_BUCKETS)
@@ -236,4 +240,5 @@ class DebtorsPage(QtWidgets.QWidget):
 
     def refresh(self, f: dict):
         self.d_as_on.setDate(QtCore.QDate.fromString(f["to_date"], "yyyy-MM-dd"))
+        self._filter_cid = f.get("company_id")
         self._reload()

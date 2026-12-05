@@ -75,6 +75,7 @@ class ReportsPage(QtWidgets.QWidget):
         t.verticalHeader().setVisible(False)
         t.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
         t.setAlternatingRowColors(True)
+        t.setSortingEnabled(True)
         return t
 
     def _load_company_combo(self, cb):
@@ -91,19 +92,26 @@ class ReportsPage(QtWidgets.QWidget):
         self._fill_table(self.ag_table, rep.aging(cid, td), money_cols=(1,2,3,4,5,6))
 
     def _fill_table(self, t, rows, money_cols=()):
+        t.setSortingEnabled(False)
         t.setRowCount(0)
         for r in rows:
             i = t.rowCount(); t.insertRow(i)
             is_total = str(r[0]).lower().startswith(("total","grand","net profit","net loss"))
             for c, val in enumerate(r):
                 if c in money_cols and isinstance(val, (int, float)):
-                    it = QtWidgets.QTableWidgetItem(fmt_amt(val) if val else "")
+                    it = QtWidgets.QTableWidgetItem()
+                    it.setData(QtCore.Qt.DisplayRole, float(val) if val else 0.0)
+                    if not val:
+                        it.setText("")
+                    else:
+                        it.setText(fmt_amt(val))
                     it.setTextAlignment(QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
                 else:
                     it = QtWidgets.QTableWidgetItem(str(val) if val is not None else "")
                 if is_total:
                     f = it.font(); f.setBold(True); it.setFont(f)
                 t.setItem(i, c, it)
+        t.setSortingEnabled(True)
 
     def _export_fs_pdf(self, kind, title):
         path, _ = QtWidgets.QFileDialog.getSaveFileName(self, "Save PDF", f"{kind}.pdf", "PDF (*.pdf)")
@@ -198,6 +206,23 @@ class ReportsPage(QtWidgets.QWidget):
         else:            pdf_export.export_discounts_pdf(path, fd, td, self.cb_scope.currentText())
         QtWidgets.QMessageBox.information(self, "Saved", path)
 
-    def refresh(self, _f):
+    def refresh(self, f):
         self._load_combos()
+        # Sync Financial Statements pickers to the global toolbar
+        cid = f.get("company_id")
+        if cid is None:
+            self.fs_company.setCurrentIndex(0)  # — All —
+        else:
+            i = self.fs_company.findData(cid)
+            if i >= 0: self.fs_company.setCurrentIndex(i)
+        self.fs_from.setDate(QtCore.QDate.fromString(f["from_date"], "yyyy-MM-dd"))
+        self.fs_to.setDate(QtCore.QDate.fromString(f["to_date"],   "yyyy-MM-dd"))
+        # Sync legacy tab too
+        if cid is None:
+            self.cb_company.setCurrentIndex(0)
+        else:
+            i = self.cb_company.findData(cid)
+            if i >= 0: self.cb_company.setCurrentIndex(i)
+        self.d_from.setDate(QtCore.QDate.fromString(f["from_date"], "yyyy-MM-dd"))
+        self.d_to.setDate(QtCore.QDate.fromString(f["to_date"],     "yyyy-MM-dd"))
         self._refresh_fs()

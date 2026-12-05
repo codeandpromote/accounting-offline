@@ -74,7 +74,14 @@ class CashBookPage(QtWidgets.QWidget):
         self.tbl = QtWidgets.QTableWidget(0, 6)
         self.tbl.setHorizontalHeaderLabels(["Sl", "Party / Head", "Section", "Mode", "Company", "Amount"])
         self.tbl.horizontalHeader().setStretchLastSection(True)
+        self.tbl.setSortingEnabled(True)
+        self.tbl.setAlternatingRowColors(True)
         right.addWidget(self.tbl, 1)
+
+        # Current global filters (set by refresh())
+        self._filter_cid = None
+        self._filter_fd = None
+        self._filter_td = None
 
         root.addLayout(right, 2)
         QtCore.QTimer.singleShot(0, self._reload_day)
@@ -123,20 +130,27 @@ class CashBookPage(QtWidgets.QWidget):
     def _reload_day(self):
         db = database.current()
         d = self.v_date.date().toString("yyyy-MM-dd")
+        cid = self._filter_cid
+        # Build WHERE
+        where = ["v.voucher_date = ?", "v.voucher_type IN ('CASH_IN','CASH_OUT','RECEIPT','PAYMENT')"]
+        params: list = [d]
+        if cid is not None:
+            where.append("v.company_id = ?"); params.append(cid)
         rows = db.fetchall(
             "SELECT v.voucher_id, v.voucher_type, v.sub_section, v.payment_mode, "
             "       v.gross_amount, c.short_code, p.party_name, v.narration "
             "FROM vouchers v "
             "LEFT JOIN companies c ON c.company_id=v.company_id "
             "LEFT JOIN parties p   ON p.party_id=v.party_id "
-            "WHERE v.voucher_date=? AND v.voucher_type IN "
-            "      ('CASH_IN','CASH_OUT','RECEIPT','PAYMENT') "
-            "ORDER BY v.voucher_id", (d,))
+            "WHERE " + " AND ".join(where) + " ORDER BY v.voucher_id", tuple(params))
+        # Disable sorting while populating so inserts don't reshuffle rows
+        self.tbl.setSortingEnabled(False)
         self.tbl.setRowCount(0)
         inflow = outflow = 0.0
         for i, r in enumerate(rows, 1):
             idx = self.tbl.rowCount(); self.tbl.insertRow(idx)
-            self.tbl.setItem(idx, 0, QtWidgets.QTableWidgetItem(str(i)))
+            sl = QtWidgets.QTableWidgetItem(); sl.setData(QtCore.Qt.DisplayRole, i)
+            self.tbl.setItem(idx, 0, sl)
             label = r["party_name"] or ""
             if r["narration"]:
                 label += f"  — {r['narration']}"
@@ -144,30 +158,47 @@ class CashBookPage(QtWidgets.QWidget):
             self.tbl.setItem(idx, 2, QtWidgets.QTableWidgetItem(r["sub_section"] or ""))
             self.tbl.setItem(idx, 3, QtWidgets.QTableWidgetItem(r["payment_mode"] or ""))
             self.tbl.setItem(idx, 4, QtWidgets.QTableWidgetItem(r["short_code"] or ""))
-            amt_item = QtWidgets.QTableWidgetItem(fmt_amt(r["gross_amount"]))
+            amt_item = QtWidgets.QTableWidgetItem()
+            amt_item.setData(QtCore.Qt.DisplayRole, float(r["gross_amount"]))
             amt_item.setTextAlignment(QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
             self.tbl.setItem(idx, 5, amt_item)
             if r["voucher_type"] in ("CASH_IN", "RECEIPT"):
                 inflow += r["gross_amount"]
             else:
                 outflow += r["gross_amount"]
+        self.tbl.setSortingEnabled(True)
 
-        # Opening from company openings (first day) or carry forward
-        row = db.fetchone(
-            "SELECT COALESCE(SUM(opening_cash),0) AS o FROM companies")
-        opening = row["o"] if row else 0
-        prev = db.fetchone(
-            "SELECT COALESCE(SUM(CASE WHEN voucher_type IN ('CASH_IN','RECEIPT') THEN gross_amount ELSE -gross_amount END),0) AS n "
-            "FROM vouchers WHERE voucher_date < ? AND voucher_type IN "
-            "('CASH_IN','CASH_OUT','RECEIPT','PAYMENT')", (d,))
+        # Opening = company openings (scoped) + carry-forward up to view date
+        opening = db.fetchone(
+            "SELECT COALESCE(SUM(opening_cash),0) AS o FROM companies"
+            + (" WHERE company_id=?" if cid is not None else ""),
+            (cid,) if cid is not None else ())["o"]
+        prev_q = ("SELECT COALESCE(SUM(CASE WHEN voucher_type IN ('CASH_IN','RECEIPT') "
+                  "THEN gross_amount ELSE -gross_amount END),0) AS n FROM vouchers "
+                  "WHERE voucher_date < ? AND voucher_type IN "
+                  "('CASH_IN','CASH_OUT','RECEIPT','PAYMENT')")
+        prev_p: list = [d]
+        if cid is not None:
+            prev_q += " AND company_id=?"; prev_p.append(cid)
+        prev = db.fetchone(prev_q, tuple(prev_p))
         running_open = opening + (prev["n"] if prev else 0)
         closing = running_open + inflow - outflow
+        scope_txt = "all companies" if cid is None else "selected company"
         self.summary_lbl.setText(
+            f"Scope: {scope_txt}   |   "
             f"Opening: {fmt_amt(running_open)}   |   "
             f"Received: {fmt_amt(inflow)}   |   "
             f"Released: {fmt_amt(outflow)}   |   "
             f"Closing: {fmt_amt(closing)}")
 
-    def refresh(self, _f: dict):
+    def refresh(self, f: dict):
+        """Honour the global toolbar: company + date-to becomes the view date."""
+        self._filter_cid = f.get("company_id")
+        self._filter_fd  = f.get("from_date")
+        self._filter_td  = f.get("to_date")
+        # Jump the view date to the filter's end date so users immediately see
+        # the day they were looking at in the dashboard.
+        if self._filter_td:
+            self.v_date.setDate(QtCore.QDate.fromString(self._filter_td, "yyyy-MM-dd"))
         self._reload_combos()
         self._reload_day()

@@ -39,6 +39,8 @@ class LedgerPage(QtWidgets.QWidget):
         self.tbl = QtWidgets.QTableWidget(0, 7)
         self.tbl.setHorizontalHeaderLabels(["Date","To/By","Particulars","Vch Type","Vch No.","Debit","Credit"])
         self.tbl.horizontalHeader().setStretchLastSection(True)
+        self.tbl.setSortingEnabled(True)
+        self.tbl.setAlternatingRowColors(True)
         v.addWidget(self.tbl, 1)
 
         self.footer = QtWidgets.QLabel("")
@@ -86,21 +88,29 @@ class LedgerPage(QtWidgets.QWidget):
             "FROM voucher_ledger_lines WHERE party_id=? AND company_id=? "
             "AND entry_date BETWEEN ? AND ? ORDER BY entry_date, line_id",
             (pid, cid, fd, td))
+        self.tbl.setSortingEnabled(False)
         self.tbl.setRowCount(0)
         tot_d = tot_c = 0.0
         for r in rows:
             i = self.tbl.rowCount(); self.tbl.insertRow(i)
-            self.tbl.setItem(i, 0, QtWidgets.QTableWidgetItem(iso_to_display(r["entry_date"])))
+            date_it = QtWidgets.QTableWidgetItem(iso_to_display(r["entry_date"]))
+            date_it.setData(QtCore.Qt.UserRole, r["entry_date"])  # ISO for sort
+            self.tbl.setItem(i, 0, date_it)
             self.tbl.setItem(i, 1, QtWidgets.QTableWidgetItem(r["to_by"]))
             self.tbl.setItem(i, 2, QtWidgets.QTableWidgetItem(r["particulars"]))
             self.tbl.setItem(i, 3, QtWidgets.QTableWidgetItem(r["vch_type_label"] or ""))
             self.tbl.setItem(i, 4, QtWidgets.QTableWidgetItem(r["vch_no"] or ""))
-            dit = QtWidgets.QTableWidgetItem(fmt_amt(r["debit"]) if r["debit"] else "")
+            dit = QtWidgets.QTableWidgetItem()
+            dit.setData(QtCore.Qt.DisplayRole, float(r["debit"]) if r["debit"] else 0.0)
+            dit.setText(fmt_amt(r["debit"]) if r["debit"] else "")
             dit.setTextAlignment(QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
-            cit = QtWidgets.QTableWidgetItem(fmt_amt(r["credit"]) if r["credit"] else "")
+            cit = QtWidgets.QTableWidgetItem()
+            cit.setData(QtCore.Qt.DisplayRole, float(r["credit"]) if r["credit"] else 0.0)
+            cit.setText(fmt_amt(r["credit"]) if r["credit"] else "")
             cit.setTextAlignment(QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
             self.tbl.setItem(i, 5, dit); self.tbl.setItem(i, 6, cit)
             tot_d += r["debit"]; tot_c += r["credit"]
+        self.tbl.setSortingEnabled(True)
         bal = tot_d - tot_c
         close_label = "By Closing Balance" if bal >= 0 else "To Closing Balance"
         close_amt = abs(bal)
