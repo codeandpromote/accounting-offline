@@ -16,6 +16,157 @@ from .. import database
 from .common import fmt_amt, iso_to_display, overdue_days
 from .theme import TOKENS, CHART_PALETTE, soft, BUS as THEME_BUS
 from .new_entry_dialog import NewEntryDialog
+from ..exports import excel_export as _xls
+
+
+# ---------- Cash Sheet block (mirrors the reference XLSX exactly) ----------
+class CashSheetBlock(QtWidgets.QFrame):
+    """At-a-glance Cash Sheet: receipts grouped by (Bank, Company) on the
+    left and payments grouped by sub-section on the right, with an Export
+    button that writes the identical XLSX via export_cash_sheet_xlsx()."""
+
+    def __init__(self):
+        super().__init__()
+        self.setProperty("card", True)
+        v = QtWidgets.QVBoxLayout(self); v.setContentsMargins(18, 14, 18, 14); v.setSpacing(10)
+
+        head = QtWidgets.QHBoxLayout()
+        self._title_lbl = QtWidgets.QLabel("CASH SHEET")
+        f = self._title_lbl.font(); f.setPointSize(13); f.setBold(True); self._title_lbl.setFont(f)
+        head.addWidget(self._title_lbl)
+        head.addSpacing(16)
+        head.addWidget(QtWidgets.QLabel("Date:"))
+        self.date = QtWidgets.QDateEdit(QtCore.QDate.currentDate())
+        self.date.setCalendarPopup(True)
+        self.date.setDisplayFormat("dd-MMM-yy")
+        self.date.dateChanged.connect(self._refresh)
+        head.addWidget(self.date)
+        head.addStretch(1)
+        self.b_today = QtWidgets.QPushButton("Today")
+        self.b_today.clicked.connect(lambda: self.date.setDate(QtCore.QDate.currentDate()))
+        head.addWidget(self.b_today)
+        self.b_export = QtWidgets.QPushButton("Export as Excel")
+        self.b_export.setProperty("primary", True)
+        self.b_export.clicked.connect(self._export)
+        head.addWidget(self.b_export)
+        v.addLayout(head)
+
+        self._summary = QtWidgets.QLabel("")
+        self._summary.setTextFormat(QtCore.Qt.RichText)
+        v.addWidget(self._summary)
+
+        self.table = QtWidgets.QTableWidget(0, 9)
+        self.table.setHorizontalHeaderLabels(
+            ["Sl.No.", "Party Name", "Amount", "Bank", "Company",
+             "", "Sl.No.", "Party Name", "Amount"])
+        self.table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
+        self.table.setAlternatingRowColors(True)
+        self.table.verticalHeader().setVisible(False)
+        self.table.setMinimumHeight(360)
+        hh = self.table.horizontalHeader()
+        for i in range(9):
+            hh.setSectionResizeMode(i, QtWidgets.QHeaderView.ResizeToContents)
+        hh.setSectionResizeMode(1, QtWidgets.QHeaderView.Stretch)
+        hh.setSectionResizeMode(7, QtWidgets.QHeaderView.Stretch)
+        v.addWidget(self.table, 1)
+
+        self._apply_theme(); THEME_BUS.changed.connect(self._apply_theme)
+        self._refresh()
+
+    def _apply_theme(self):
+        self.setStyleSheet(
+            f"QFrame {{ background: {TOKENS['bg_elev']}; "
+            f"  border: 1px solid {TOKENS['border']}; border-radius: 14px; }}")
+
+    def _iso(self) -> str:
+        return self.date.date().toString("yyyy-MM-dd")
+
+    def _refresh(self):
+        try:
+            data = _xls._cash_sheet_data(self._iso())
+        except Exception as e:
+            self._summary.setText(f"<span style='color:{TOKENS['danger']}'>Cash sheet error: {e}</span>")
+            self.table.setRowCount(0); return
+
+        left = [["", "Opening Balance", data["opening"], "", ""]]
+        sl = 0; receipts_total = 0.0
+        for label, items in data["receipt_groups"]:
+            gtot = 0.0
+            for party, amt, bank, comp in items:
+                sl += 1
+                left.append([sl, party, amt, bank, comp])
+                gtot += amt
+            sl += 1
+            left.append([sl, f"Subtotal: {label}", gtot, "", ""])
+            receipts_total += gtot
+        payments_total = sum(amt for _, items in data["payment_sections"] for _, amt in items)
+        left.append(["", "Total Receipts", receipts_total, "", ""])
+        left.append(["", "Total Payments", payments_total, "", ""])
+        left.append(["", "Closing Balance",
+                     data["opening"] + receipts_total - payments_total, "", ""])
+
+        right = []
+        for section, items in data["payment_sections"]:
+            right.append([section, "", "", "section"])
+            tot = 0.0
+            for i, (party, amt) in enumerate(items, 1):
+                right.append([i, party, amt, ""])
+                tot += amt
+            right.append(["", "Total", tot, "total"])
+            right.append(["", "", "", "spacer"])
+
+        n = max(len(left), len(right))
+        self.table.setRowCount(n)
+        money_cols = (2, 8)
+        for i in range(n):
+            lrow = left[i] if i < len(left) else ["", "", "", "", ""]
+            rrow = right[i] if i < len(right) else ["", "", "", ""]
+            flags = {"left_total": any(isinstance(lrow[1], str) and lrow[1].lower().startswith(
+                        ("subtotal", "total", "closing", "opening")) for _ in [0]),
+                     "right_section": rrow[3] == "section",
+                     "right_total":   rrow[3] == "total"}
+            cells = list(lrow[:5]) + [""] + list(rrow[:3])
+            for c, val in enumerate(cells):
+                if c in money_cols and isinstance(val, (int, float)):
+                    it = QtWidgets.QTableWidgetItem()
+                    it.setData(QtCore.Qt.DisplayRole, float(val))
+                    it.setText(fmt_amt(val) if val else "")
+                    it.setTextAlignment(QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
+                else:
+                    it = QtWidgets.QTableWidgetItem("" if val is None else str(val))
+                bold = (c < 5 and flags["left_total"]) or (c >= 6 and (flags["right_section"] or flags["right_total"]))
+                if bold:
+                    f = it.font(); f.setBold(True); it.setFont(f)
+                if flags["right_section"] and c == 6:
+                    it = QtWidgets.QTableWidgetItem(str(cells[6]))
+                    ft = it.font(); ft.setBold(True); it.setFont(ft)
+                    it.setBackground(QtGui.QColor(TOKENS['bg_subtle']))
+                self.table.setItem(i, c, it)
+            if flags["right_section"]:
+                self.table.setSpan(i, 6, 1, 3)
+
+        self._summary.setText(
+            f"<b>Opening:</b> {fmt_amt(data['opening'])}  &nbsp;·&nbsp;  "
+            f"<b style='color:{TOKENS['success']}'>Receipts:</b> {fmt_amt(receipts_total)}  &nbsp;·&nbsp;  "
+            f"<b style='color:{TOKENS['danger']}'>Payments:</b> {fmt_amt(payments_total)}  &nbsp;·&nbsp;  "
+            f"<b>Closing:</b> {fmt_amt(data['opening'] + receipts_total - payments_total)}")
+
+    def _export(self):
+        iso = self._iso()
+        default = f"Cash Sheet as on {iso_to_display(iso)}.xlsx".replace("/", "-")
+        path, _ = QtWidgets.QFileDialog.getSaveFileName(
+            self, "Save Cash Sheet as Excel", default, "Excel (*.xlsx)")
+        if not path:
+            return
+        try:
+            _xls.export_cash_sheet_xlsx(path, iso)
+            QtWidgets.QMessageBox.information(self, "Saved", path)
+        except Exception as e:
+            QtWidgets.QMessageBox.critical(self, "Export failed", str(e))
+
+    def set_date(self, qdate: QtCore.QDate):
+        self.date.setDate(qdate)
+
 
 
 # ---------- KPI card (Gemini-style: title, big coloured amount, subtitle) ----------
@@ -143,6 +294,11 @@ class DashboardPage(QtWidgets.QWidget):
         self.btn_sale.clicked.connect(lambda: self._open_entry("SALE"))
         self.btn_purchase.clicked.connect(lambda: self._open_entry("PURCHASE"))
         self.btn_party.clicked.connect(self._open_add_party)
+
+        # Cash Sheet — identical to the reference XLSX, with an Export button
+        # that writes the same .xlsx straight from this view.
+        self.cash_sheet = CashSheetBlock()
+        root.addWidget(self.cash_sheet)
 
         # Period + range strip + export
         period_bar = QtWidgets.QHBoxLayout(); period_bar.setSpacing(10)
@@ -335,6 +491,8 @@ class DashboardPage(QtWidgets.QWidget):
         comp = f.get("company_id")
         fd, td = f["from_date"], f["to_date"]
         self.range_lbl.setText(f"·  {iso_to_display(fd)}  to  {iso_to_display(td)}")
+        # Snap Cash Sheet to the global "to" date and re-query
+        self.cash_sheet.set_date(QtCore.QDate.fromString(td, "yyyy-MM-dd"))
 
         params = {"cid": comp, "fd": fd, "td": td}
         cf = "" if comp is None else "AND v.company_id = :cid "
