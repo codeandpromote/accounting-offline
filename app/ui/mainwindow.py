@@ -66,9 +66,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._wire_backup_scheduler()
         self._check_dirty_shutdown()
 
-        self.statusBar().showMessage(
-            f"Secure session · USB {security.read_config().get('volume_serial','?')} · "
-            "AES-256 encrypted database")
+        self.statusBar().showMessage("Secure session · AES-256 encrypted database")
 
     # ---------- Top toolbar ----------
     def _build_top_bar(self):
@@ -120,6 +118,27 @@ class MainWindow(QtWidgets.QMainWindow):
         spacer = QtWidgets.QWidget(); spacer.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Preferred)
         bar.addWidget(spacer)
 
+        # Prominent red Lock Now button — the very first item on the right of
+        # the top bar so it's always within reach. (Theme-agnostic red; the
+        # border uses the active theme's danger token so it reads well on both
+        # backdrops.)
+        lock_btn = QtWidgets.QPushButton("🔒  LOCK NOW")
+        lock_btn.setToolTip("Lock the session immediately (Ctrl+L)")
+        lock_btn.setShortcut("Ctrl+L")
+        lock_btn.setMinimumHeight(38)
+        def _apply_lock():
+            lock_btn.setStyleSheet(
+                f"QPushButton {{ background: {TOKENS['danger']}; color: #ffffff; font-weight: 800; "
+                f"               font-size: 11pt; padding: 6px 20px; border: 1px solid {TOKENS['danger']}; "
+                f"               border-radius: 8px; }}"
+                f"QPushButton:hover {{ background: {soft(TOKENS['danger'], 0.85)}; }}")
+        _apply_lock()
+        THEME_BUS.changed.connect(_apply_lock)
+        lock_btn.clicked.connect(self._lock_now)
+        bar.addWidget(lock_btn)
+
+        bar.addSeparator()
+
         new_btn = QtWidgets.QPushButton("＋  New Entry"); new_btn.setProperty("primary", True)
         new_btn.setShortcut("Ctrl+N")
         new_btn.clicked.connect(self._open_new_entry)
@@ -137,22 +156,6 @@ class MainWindow(QtWidgets.QMainWindow):
         self.user_btn.setToolTip("Switch user (operators sign in with their PIN)")
         self.user_btn.clicked.connect(self._switch_user)
         bar.addWidget(self.user_btn)
-
-        # Prominent red Lock button, pinned top-right. (Theme-agnostic red;
-        # the border tracks the current theme's danger token so it reads well
-        # against both backdrops.)
-        lock_btn = QtWidgets.QPushButton("🔒  Lock Now")
-        lock_btn.setToolTip("Lock the session immediately (Ctrl+L)")
-        lock_btn.setShortcut("Ctrl+L")
-        def _apply_lock():
-            lock_btn.setStyleSheet(
-                f"QPushButton {{ background: {TOKENS['danger']}; color: #ffffff; font-weight: 700; "
-                f"               padding: 6px 16px; border: 1px solid {TOKENS['danger']}; border-radius: 6px; }}"
-                f"QPushButton:hover {{ background: {soft(TOKENS['danger'], 0.85)}; }}")
-        _apply_lock()
-        THEME_BUS.changed.connect(_apply_lock)
-        lock_btn.clicked.connect(self._lock_now)
-        bar.addWidget(lock_btn)
 
         # Debounce timer for text/date changes so each keystroke doesn't
         # re-run every page refresh.
@@ -250,7 +253,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._nav_map = dict(page_idx_map)
         self.sidebar.currentRowChanged.connect(self._on_nav)
 
-        foot = QtWidgets.QLabel("  v1.0  ·  bound to USB")
+        foot = QtWidgets.QLabel("  v1.0  ·  AES-256 encrypted")
         def _apply_foot():
             foot.setStyleSheet(f"color: {TOKENS['sidebar_label']}; "
                                f"background: {TOKENS['sidebar_bg']}; padding: 10px 20px; font-size: 8pt;")

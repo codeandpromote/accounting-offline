@@ -230,7 +230,7 @@ class DebtorsPage(QtWidgets.QWidget):
             # Fill every cell so the subtotal row reads as a clear band.
             self.tbl.setItem(i, 0, self._subtotal_item(""))
             self.tbl.setItem(i, 1, self._subtotal_item(""))
-            self.tbl.setItem(i, 2, self._subtotal_item(f"Subtotal: {last_party}"))
+            self.tbl.setItem(i, 2, self._subtotal_item("Subtotal"))
             # Debit column = pending Dr; Credit column = pending Cr
             self.tbl.setItem(i, 3, self._amt_item(pty_dr_pn, subtotal=True))
             self.tbl.setItem(i, 4, self._amt_item(pty_cr_pn, subtotal=True))

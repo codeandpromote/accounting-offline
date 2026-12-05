@@ -97,7 +97,7 @@ def export_pending_bills_xlsx(path: str, as_on_iso: str, view: str = "debtors") 
     def _flush_subtotal(end_row: int):
         nonlocal r
         if last_party is None or party_start is None: return
-        ws.cell(row=r, column=3, value=f"Subtotal: {last_party}").font = _BOLD
+        ws.cell(row=r, column=3, value="Subtotal").font = _BOLD
         if view == "both":
             for col in (4, 5, 6, 7):
                 letter = get_column_letter(col)

@@ -20,13 +20,9 @@ class LoginDialog(QtWidgets.QDialog):
         layout = QtWidgets.QVBoxLayout(self)
 
         hdr = QtWidgets.QLabel("<h2>Portable Accounting</h2>"
-                               "<p>Pendrive-bound · AES-256 encrypted</p>")
+                               "<p>AES-256 encrypted</p>")
         hdr.setTextFormat(QtCore.Qt.RichText)
         layout.addWidget(hdr)
-
-        self.volume_lbl = QtWidgets.QLabel(f"USB binding: <code>{security.current_volume_serial()}</code>")
-        self.volume_lbl.setTextFormat(QtCore.Qt.RichText)
-        layout.addWidget(self.volume_lbl)
 
         self.stack = QtWidgets.QStackedWidget()
         layout.addWidget(self.stack, 1)
@@ -42,8 +38,7 @@ class LoginDialog(QtWidgets.QDialog):
         f = QtWidgets.QFormLayout(w)
         info = QtWidgets.QLabel("<b>First-time setup.</b> Choose a strong master "
                                 "password and a 4–8 digit PIN for quick unlock. "
-                                "The database will be AES-256 encrypted and bound "
-                                "to this USB drive.")
+                                "The database will be AES-256 encrypted.")
         info.setWordWrap(True)
         f.addRow(info)
         self.setup_pw = QtWidgets.QLineEdit(); self.setup_pw.setEchoMode(QtWidgets.QLineEdit.Password)
@@ -178,8 +173,7 @@ class LoginDialog(QtWidgets.QDialog):
         if key is None:
             QtWidgets.QMessageBox.critical(
                 self, "Access denied",
-                "Authentication failed. This usually means a wrong password/PIN "
-                "or the software is running from an unauthorized USB drive.")
+                "Authentication failed. Please check the password or PIN and try again.")
             return
         # Stash session identity for main.py to apply after DB is opened
         self.result_key = key

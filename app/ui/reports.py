@@ -321,9 +321,9 @@ class ReportsPage(QtWidgets.QWidget):
             party = r["party_name"]
             if last and party != last:
                 if view == "both":
-                    out.append(["", "", f"Subtotal: {last}", dr, cr, op, pe, ""])
+                    out.append(["", "", "Subtotal", dr, cr, op, pe, ""])
                 else:
-                    out.append(["", "", f"Subtotal: {last}", dr, op, ""])
+                    out.append(["", "", "Subtotal", dr, op, ""])
                 dr=cr=op=pe=0.0
             if view == "both":
                 d_op = r["opening_amount"] if r["dr_cr"]=="Dr" else 0
@@ -343,10 +343,10 @@ class ReportsPage(QtWidgets.QWidget):
             last = party
         if last:
             if view == "both":
-                out.append(["", "", f"Subtotal: {last}", dr, cr, op, pe, ""])
+                out.append(["", "", "Subtotal", dr, cr, op, pe, ""])
                 out.append(["", "", "Grand Total", grand[0], grand[1], grand[2], grand[3], ""])
             else:
-                out.append(["", "", f"Subtotal: {last}", dr, op, ""])
+                out.append(["", "", "Subtotal", dr, op, ""])
                 out.append(["", "", "Grand Total", grand[0], grand[2], ""])
         return headers, out
 

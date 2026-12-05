@@ -144,14 +144,14 @@ def export_pending_bills_pdf(path: str, as_on_iso: str, view: str = "debtors") -
         nonlocal pty_odr, pty_ocr, pty_pdr, pty_pcr
         if last_party is None: return
         if view == "both":
-            data.append(["", "", f"Subtotal: {last_party}",
+            data.append(["", "", "Subtotal",
                          fmt_amt(pty_odr), fmt_amt(pty_ocr),
                          fmt_amt(pty_pdr), fmt_amt(pty_pcr), "", ""])
         elif view == "debtors":
-            data.append(["", "", f"Subtotal: {last_party}",
+            data.append(["", "", "Subtotal",
                          fmt_amt(pty_odr), fmt_amt(pty_pdr), "", ""])
         else:
-            data.append(["", "", f"Subtotal: {last_party}",
+            data.append(["", "", "Subtotal",
                          fmt_amt(pty_ocr), fmt_amt(pty_pcr), "", ""])
         sub_rows.append(len(data)-1)
         pty_odr = pty_ocr = pty_pdr = pty_pcr = 0.0
