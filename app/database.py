@@ -201,6 +201,20 @@ class DB:
         self.conn.execute(
             "INSERT OR IGNORE INTO app_meta(key, value) VALUES('schema_version', '1')"
         )
+        # --- Idempotent additive migrations (safe to run on every open) ---
+        self._add_column_if_missing("companies", "state_code", "TEXT")
+        self._add_column_if_missing("parties",   "state_code", "TEXT")
+        self._add_column_if_missing("vouchers",  "taxable_amount", "REAL NOT NULL DEFAULT 0")
+        self._add_column_if_missing("vouchers",  "gst_rate",       "REAL NOT NULL DEFAULT 0")
+        self._add_column_if_missing("vouchers",  "cgst",           "REAL NOT NULL DEFAULT 0")
+        self._add_column_if_missing("vouchers",  "sgst",           "REAL NOT NULL DEFAULT 0")
+        self._add_column_if_missing("vouchers",  "igst",           "REAL NOT NULL DEFAULT 0")
+
+    def _add_column_if_missing(self, table: str, col: str, decl: str) -> None:
+        assert self.conn is not None
+        cols = {r["name"] for r in self.conn.execute(f"PRAGMA table_info({table})").fetchall()}
+        if col not in cols:
+            self.conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {decl}")
 
     def close(self) -> None:
         if self.conn is not None:

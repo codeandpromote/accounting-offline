@@ -112,8 +112,10 @@ class MastersPage(QtWidgets.QWidget):
             w["fy_start"]   = QtWidgets.QDateEdit(QtCore.QDate(2026,4,1)); w["fy_start"].setDisplayFormat("yyyy-MM-dd")
             w["fy_end"]     = QtWidgets.QDateEdit(QtCore.QDate(2027,3,31)); w["fy_end"].setDisplayFormat("yyyy-MM-dd")
             w["opening_cash"] = QtWidgets.QDoubleSpinBox(); w["opening_cash"].setRange(0,1e12); w["opening_cash"].setDecimals(2)
+            w["state_code"]   = QtWidgets.QLineEdit(); w["state_code"].setPlaceholderText("GSTIN state code, e.g. 19 for West Bengal"); w["state_code"].setMaxLength(2)
             for k, label in [("short_code","Short code"),("legal_name","Legal name"),
                              ("address","Address"),("state_pin","State/Pin"),
+                             ("state_code","GST state code"),
                              ("udyam_no","UDYAM"),("cin_no","CIN"),("gstin","GSTIN"),
                              ("email","Email"),("phone","Phone"),
                              ("fy_start","FY start"),("fy_end","FY end"),
@@ -125,7 +127,7 @@ class MastersPage(QtWidgets.QWidget):
                     w["gstin"].text(), w["email"].text(), w["phone"].text(),
                     w["fy_start"].date().toString("yyyy-MM-dd"),
                     w["fy_end"].date().toString("yyyy-MM-dd"),
-                    w["opening_cash"].value()]
+                    w["opening_cash"].value(), w["state_code"].text().strip()]
         def on_select(cid, w):
             r = database.current().fetchone("SELECT * FROM companies WHERE company_id=?", (cid,))
             if not r: return
@@ -139,11 +141,12 @@ class MastersPage(QtWidgets.QWidget):
             w["email"].setText(r["email"] or "")
             w["phone"].setText(r["phone"] or "")
             w["opening_cash"].setValue(r["opening_cash"] or 0)
+            w["state_code"].setText((r["state_code"] if "state_code" in r else "") or "")
         return _TableAdmin(
             "Companies", cols,
             "SELECT * FROM companies ORDER BY company_id",
-            "INSERT INTO companies(short_code,legal_name,address,state_pin,udyam_no,cin_no,gstin,email,phone,fy_start,fy_end,opening_cash,is_active) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,1)",
-            "UPDATE companies SET short_code=?,legal_name=?,address=?,state_pin=?,udyam_no=?,cin_no=?,gstin=?,email=?,phone=?,fy_start=?,fy_end=?,opening_cash=? WHERE company_id=?",
+            "INSERT INTO companies(short_code,legal_name,address,state_pin,udyam_no,cin_no,gstin,email,phone,fy_start,fy_end,opening_cash,is_active,state_code) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,1,?)",
+            "UPDATE companies SET short_code=?,legal_name=?,address=?,state_pin=?,udyam_no=?,cin_no=?,gstin=?,email=?,phone=?,fy_start=?,fy_end=?,opening_cash=?,state_code=? WHERE company_id=?",
             build, extract, on_select)
 
     # ---- parties ----
@@ -158,14 +161,15 @@ class MastersPage(QtWidgets.QWidget):
             w["gstin"]      = QtWidgets.QLineEdit()
             w["phone"]      = QtWidgets.QLineEdit()
             w["default_credit_days"] = QtWidgets.QSpinBox(); w["default_credit_days"].setRange(0, 365); w["default_credit_days"].setValue(15)
+            w["state_code"] = QtWidgets.QLineEdit(); w["state_code"].setPlaceholderText("GST state code, e.g. 19"); w["state_code"].setMaxLength(2)
             for k, label in [("party_name","Name"),("alias_name","Alias / Care-of"),
                              ("party_type","Type"),("address","Address"),
-                             ("gstin","GSTIN"),("phone","Phone"),("default_credit_days","Default credit days")]:
+                             ("gstin","GSTIN"),("state_code","GST state code"),("phone","Phone"),("default_credit_days","Default credit days")]:
                 f.addRow(label, w[k])
         def extract(w):
             return [w["party_name"].text(), w["alias_name"].text(), w["party_type"].currentText(),
                     w["address"].text(), w["gstin"].text(), w["phone"].text(),
-                    w["default_credit_days"].value()]
+                    w["default_credit_days"].value(), w["state_code"].text().strip()]
         def on_select(pid, w):
             r = database.current().fetchone("SELECT * FROM parties WHERE party_id=?", (pid,))
             if not r: return
@@ -176,11 +180,12 @@ class MastersPage(QtWidgets.QWidget):
             w["gstin"].setText(r["gstin"] or "")
             w["phone"].setText(r["phone"] or "")
             w["default_credit_days"].setValue(r["default_credit_days"] or 15)
+            w["state_code"].setText((r["state_code"] if "state_code" in r else "") or "")
         return _TableAdmin(
             "Parties", cols,
             "SELECT * FROM parties ORDER BY party_name",
-            "INSERT INTO parties(party_name,alias_name,party_type,address,gstin,phone,default_credit_days,is_active) VALUES(?,?,?,?,?,?,?,1)",
-            "UPDATE parties SET party_name=?,alias_name=?,party_type=?,address=?,gstin=?,phone=?,default_credit_days=? WHERE party_id=?",
+            "INSERT INTO parties(party_name,alias_name,party_type,address,gstin,phone,default_credit_days,is_active,state_code) VALUES(?,?,?,?,?,?,?,1,?)",
+            "UPDATE parties SET party_name=?,alias_name=?,party_type=?,address=?,gstin=?,phone=?,default_credit_days=?,state_code=? WHERE party_id=?",
             build, extract, on_select)
 
     # ---- bank accounts ----
@@ -354,8 +359,43 @@ class MastersPage(QtWidgets.QWidget):
         d.addLayout(hb)
         v.addWidget(box3)
 
+        box4 = QtWidgets.QGroupBox("Danger zone")
+        d4 = QtWidgets.QHBoxLayout(box4)
+        breset = QtWidgets.QPushButton("Reset to sample data")
+        breset.setStyleSheet("background:#b91c1c;color:white;")
+        breset.clicked.connect(self._reset_to_sample)
+        d4.addWidget(breset); d4.addStretch(1)
+        v.addWidget(box4)
+
         v.addStretch(1)
         return w
+
+    def _reset_to_sample(self):
+        from .. import seed_data
+        reply = QtWidgets.QMessageBox.question(
+            self, "Reset to sample data",
+            "This will DELETE all vouchers, pending bills, and allocations in the current "
+            "database and re-seed with the original sample data. Companies, parties, bank "
+            "accounts and user accounts are KEPT.\n\nThis cannot be undone. Continue?",
+            QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No, QtWidgets.QMessageBox.No)
+        if reply != QtWidgets.QMessageBox.Yes: return
+        text, ok = QtWidgets.QInputDialog.getText(self, "Final confirmation",
+            "Type RESET to continue:")
+        if not ok or text.strip() != "RESET": return
+        db = database.current()
+        try:
+            with db.tx():
+                db.execute("DELETE FROM bill_allocations")
+                db.execute("DELETE FROM pending_bills")
+                db.execute("DELETE FROM voucher_ledger_lines")
+                db.execute("DELETE FROM vouchers")
+                db.execute("DELETE FROM app_meta WHERE key='seeded'")
+            seed_data.seed_all(db, user="ADMIN")
+            db.log("ADMIN", "RESET_SAMPLE", "database", "", {})
+            QtWidgets.QMessageBox.information(self, "Done",
+                "Database reset to sample data. Please go to Dashboard to see the fresh state.")
+        except Exception as e:
+            QtWidgets.QMessageBox.critical(self, "Reset failed", str(e))
 
     def _open_error_log(self):
         p = _debug.log_path()
@@ -472,7 +512,29 @@ class MastersPage(QtWidgets.QWidget):
                 tbl.setItem(i, 3, QtWidgets.QTableWidgetItem(r["entity_type"] or ""))
                 tbl.setItem(i, 4, QtWidgets.QTableWidgetItem(str(r["entity_id"] or "")))
                 tbl.setItem(i, 5, QtWidgets.QTableWidgetItem(r["details_json"] or ""))
-        b = QtWidgets.QPushButton("Refresh"); b.clicked.connect(reload)
-        v.addWidget(b)
+        row = QtWidgets.QHBoxLayout()
+        b = QtWidgets.QPushButton("Refresh"); b.clicked.connect(reload); row.addWidget(b)
+        bx = QtWidgets.QPushButton("Export CSV"); bx.clicked.connect(self._export_audit_csv); row.addWidget(bx)
+        row.addStretch(1)
+        v.addLayout(row)
         QtCore.QTimer.singleShot(0, reload)
         return w
+
+    def _export_audit_csv(self):
+        import csv
+        path, _ = QtWidgets.QFileDialog.getSaveFileName(self, "Export audit log", "audit_log.csv", "CSV (*.csv)")
+        if not path: return
+        rows = database.current().fetchall("SELECT * FROM audit_logs ORDER BY log_id")
+        try:
+            with open(path, "w", newline="", encoding="utf-8") as fh:
+                w = csv.writer(fh)
+                w.writerow(["Timestamp", "User", "Action", "Entity", "ID", "Details"])
+                for r in rows:
+                    w.writerow([
+                        time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(r["timestamp"])),
+                        r["username"] or "", r["action"], r["entity_type"] or "",
+                        r["entity_id"] or "", r["details_json"] or "",
+                    ])
+            QtWidgets.QMessageBox.information(self, "Exported", path)
+        except Exception as e:
+            QtWidgets.QMessageBox.critical(self, "Export failed", str(e))

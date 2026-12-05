@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import date, datetime
 from PySide6 import QtCore, QtGui, QtWidgets
 
-from .. import database, security
+from .. import database, security, session
 from .dashboard import DashboardPage
 from .cashbook import CashBookPage
 from .sales_receipts import SalesReceiptsPage
@@ -112,6 +112,11 @@ class MainWindow(QtWidgets.QMainWindow):
         new_btn.clicked.connect(self._open_new_entry)
         bar.addWidget(new_btn)
 
+        self.user_btn = QtWidgets.QPushButton(f"👤  {session.user()}")
+        self.user_btn.setToolTip("Switch user (operators sign in with their PIN)")
+        self.user_btn.clicked.connect(self._switch_user)
+        bar.addWidget(self.user_btn)
+
         lock_btn = QtWidgets.QPushButton("🔒  Lock"); lock_btn.clicked.connect(self._lock_now)
         bar.addWidget(lock_btn)
 
@@ -163,7 +168,11 @@ class MainWindow(QtWidgets.QMainWindow):
         v.addWidget(self.sidebar, 1)
 
         page_idx_map = []
+        is_admin = session.is_admin()
         for section, items in NAV_SECTIONS:
+            # Skip ADMIN section entirely for non-admins
+            if section == "ADMIN" and not is_admin:
+                continue
             cap = QtWidgets.QListWidgetItem(section); cap.setFlags(QtCore.Qt.NoItemFlags)
             cap.setSizeHint(QtCore.QSize(220, 26))
             font = QtGui.QFont(); font.setPointSize(7); font.setBold(True); font.setLetterSpacing(QtGui.QFont.PercentageSpacing, 140)
@@ -271,6 +280,67 @@ class MainWindow(QtWidgets.QMainWindow):
             self.toasts.show("Unlocked", "success", ms=1500)
         else:
             QtWidgets.QApplication.instance().quit()
+
+    # ---------- Switch user (operator sign-in) ----------
+    def _switch_user(self):
+        db = database.current()
+        users = db.fetchall("SELECT user_id, username, role, pin_hash FROM users WHERE is_active=1 ORDER BY username")
+        dlg = QtWidgets.QDialog(self); dlg.setWindowTitle("Switch user")
+        f = QtWidgets.QFormLayout(dlg)
+        cb = QtWidgets.QComboBox()
+        for u in users:
+            cb.addItem(f"{u['username']}  ({u['role']})", u["user_id"])
+        pin = QtWidgets.QLineEdit(); pin.setEchoMode(QtWidgets.QLineEdit.Password)
+        pin.setMaxLength(8); pin.setPlaceholderText("User's PIN (ADMIN can use empty to re-select self)")
+        f.addRow("User", cb)
+        f.addRow("PIN",  pin)
+        bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
+        bb.accepted.connect(dlg.accept); bb.rejected.connect(dlg.reject); f.addRow(bb)
+        if dlg.exec() != QtWidgets.QDialog.Accepted: return
+        uid = cb.currentData()
+        chosen = next((u for u in users if u["user_id"] == uid), None)
+        if not chosen: return
+        entered_pin = pin.text()
+        if chosen["pin_hash"]:
+            ok = security.verify_user_pin(entered_pin, chosen["pin_hash"])
+            if not ok:
+                QtWidgets.QMessageBox.warning(self, "Wrong PIN", "The PIN did not match."); return
+        elif chosen["username"] != "ADMIN":
+            QtWidgets.QMessageBox.warning(self, "No PIN set",
+                "This user has no PIN set yet — ask an admin to set one in Masters → Users."); return
+        session.set_user(chosen["username"], chosen["role"], chosen["user_id"])
+        db.log(session.user(), "SWITCH_USER", "session", str(uid), {})
+        self.user_btn.setText(f"👤  {session.user()}")
+        self._rebuild_sidebar_for_role()
+        self.toasts.show(f"Signed in as {session.user()}", "success", ms=1600)
+
+    def _rebuild_sidebar_for_role(self):
+        self.sidebar.clear()
+        self._build_sidebar_items()
+        for row, idx in self._nav_map.items():
+            if idx == 0:
+                self.sidebar.setCurrentRow(row); break
+
+    def _build_sidebar_items(self):
+        page_idx_map = []
+        is_admin = session.is_admin()
+        for section, items in NAV_SECTIONS:
+            if section == "ADMIN" and not is_admin:
+                continue
+            cap = QtWidgets.QListWidgetItem(section); cap.setFlags(QtCore.Qt.NoItemFlags)
+            cap.setSizeHint(QtCore.QSize(220, 26))
+            font = QtGui.QFont(); font.setPointSize(7); font.setBold(True); font.setLetterSpacing(QtGui.QFont.PercentageSpacing, 140)
+            cap.setFont(font)
+            cap.setForeground(QtGui.QBrush(QtGui.QColor(TOKENS["sidebar_label"])))
+            cap.setText("  " + section)
+            self.sidebar.addItem(cap)
+            for icon, label, idx in items:
+                it = QtWidgets.QListWidgetItem(f"  {icon}   {label}")
+                it.setSizeHint(QtCore.QSize(220, 42))
+                it.setData(QtCore.Qt.UserRole, idx)
+                self.sidebar.addItem(it)
+                page_idx_map.append((self.sidebar.count() - 1, idx))
+        self._nav_map = dict(page_idx_map)
 
     # Reposition toasts when window moves/resizes
     def resizeEvent(self, ev):

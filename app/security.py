@@ -95,6 +95,15 @@ def verify_password(password: str, salt: bytes, expected_hex: str) -> bool:
     return secrets.compare_digest(hash_password(password, salt), expected_hex)
 
 
+def verify_user_pin(pin: str, expected_hex: str) -> bool:
+    """Verify an operator PIN against the users.pin_hash column, using the
+    global pin_salt from config.json."""
+    cfg = read_config()
+    salt_hex = cfg.get("pin_salt")
+    if not salt_hex or not expected_hex: return False
+    return verify_password(pin, bytes.fromhex(salt_hex), expected_hex)
+
+
 # ---------- Config file (non-secret: salts + bindings only) ----------
 
 def read_config() -> dict:

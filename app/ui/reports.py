@@ -1,18 +1,136 @@
-"""Reports hub: pick report, scope, date range → export to Excel or PDF."""
+"""Reports hub: Trial Balance, P&L, Balance Sheet, Aging, and party/co. ledgers."""
 from __future__ import annotations
 from PySide6 import QtCore, QtWidgets
 
-from .. import database
+from .. import database, reports as rep
 from ..exports import excel_export, pdf_export
+from .common import fmt_amt, iso_to_display
 
 
 class ReportsPage(QtWidgets.QWidget):
     def __init__(self, main):
         super().__init__()
         self.main = main
-        v = QtWidgets.QVBoxLayout(self); v.setContentsMargins(16,16,16,16)
-        v.addWidget(QtWidgets.QLabel("<h2>Reports & Exports</h2>"))
+        root = QtWidgets.QVBoxLayout(self); root.setContentsMargins(16,16,16,16)
+        root.addWidget(QtWidgets.QLabel("<h2>Reports & Exports</h2>"))
 
+        tabs = QtWidgets.QTabWidget()
+        tabs.addTab(self._financial_tab(), "Financial Statements")
+        tabs.addTab(self._legacy_tab(),    "Operational Exports")
+        root.addWidget(tabs, 1)
+
+    # ----------------------------- Financial statements ----------------------------- #
+    def _financial_tab(self):
+        w = QtWidgets.QWidget(); v = QtWidgets.QVBoxLayout(w)
+
+        row = QtWidgets.QHBoxLayout()
+        row.addWidget(QtWidgets.QLabel("Company:"))
+        self.fs_company = QtWidgets.QComboBox(); self.fs_company.addItem("— All —", None)
+        self._load_company_combo(self.fs_company)
+        row.addWidget(self.fs_company)
+        row.addWidget(QtWidgets.QLabel("From:"))
+        self.fs_from = QtWidgets.QDateEdit(QtCore.QDate(2026,4,1)); self.fs_from.setCalendarPopup(True); self.fs_from.setDisplayFormat("dd-MMM-yy")
+        row.addWidget(self.fs_from)
+        row.addWidget(QtWidgets.QLabel("To:"))
+        self.fs_to = QtWidgets.QDateEdit(QtCore.QDate(2027,3,31)); self.fs_to.setCalendarPopup(True); self.fs_to.setDisplayFormat("dd-MMM-yy")
+        row.addWidget(self.fs_to)
+        b_run = QtWidgets.QPushButton("Run"); b_run.clicked.connect(self._refresh_fs)
+        row.addWidget(b_run); row.addStretch(1)
+        v.addLayout(row)
+
+        self.fs_tabs = QtWidgets.QTabWidget()
+        self.tb_table = self._make_table(["Account / Head", "Debit", "Credit"])
+        self.pl_table = self._make_table(["Head", "Amount"])
+        self.bs_table = self._make_table(["Head", "Amount"])
+        self.ag_table = self._make_table(["Party", "Current", "1-30", "31-60", "61-90", ">90", "Total"])
+        self.fs_tabs.addTab(self._wrap_with_export(self.tb_table, "Trial Balance", "tb"), "Trial Balance")
+        self.fs_tabs.addTab(self._wrap_with_export(self.pl_table, "Profit & Loss", "pl"), "P&L")
+        self.fs_tabs.addTab(self._wrap_with_export(self.bs_table, "Balance Sheet", "bs"), "Balance Sheet")
+        self.fs_tabs.addTab(self._wrap_with_export(self.ag_table, "Party Aging",   "ag"), "Party Aging")
+        v.addWidget(self.fs_tabs, 1)
+
+        self._refresh_fs()
+        return w
+
+    def _wrap_with_export(self, table, title, kind):
+        wrap = QtWidgets.QWidget(); lay = QtWidgets.QVBoxLayout(wrap); lay.setContentsMargins(0,0,0,0)
+        lay.addWidget(table, 1)
+        btns = QtWidgets.QHBoxLayout()
+        b_pdf = QtWidgets.QPushButton(f"Export {title} as PDF")
+        b_pdf.clicked.connect(lambda: self._export_fs_pdf(kind, title))
+        btns.addStretch(1); btns.addWidget(b_pdf)
+        lay.addLayout(btns)
+        return wrap
+
+    def _make_table(self, cols):
+        t = QtWidgets.QTableWidget(0, len(cols))
+        t.setHorizontalHeaderLabels(cols)
+        hh = t.horizontalHeader()
+        # First column (text) stretches, money cols size to content with a minimum.
+        hh.setSectionResizeMode(0, QtWidgets.QHeaderView.Stretch)
+        for c in range(1, len(cols)):
+            hh.setSectionResizeMode(c, QtWidgets.QHeaderView.ResizeToContents)
+        hh.setMinimumSectionSize(100)
+        hh.setStretchLastSection(False)
+        t.verticalHeader().setVisible(False)
+        t.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
+        t.setAlternatingRowColors(True)
+        return t
+
+    def _load_company_combo(self, cb):
+        for r in database.current().fetchall("SELECT company_id, short_code FROM companies ORDER BY short_code"):
+            cb.addItem(r["short_code"], r["company_id"])
+
+    def _refresh_fs(self):
+        cid = self.fs_company.currentData()
+        fd  = self.fs_from.date().toString("yyyy-MM-dd")
+        td  = self.fs_to.date().toString("yyyy-MM-dd")
+        self._fill_table(self.tb_table, rep.trial_balance(cid, fd, td), money_cols=(1,2))
+        self._fill_table(self.pl_table, rep.profit_and_loss(cid, fd, td), money_cols=(1,))
+        self._fill_table(self.bs_table, rep.balance_sheet(cid, fd, td),   money_cols=(1,))
+        self._fill_table(self.ag_table, rep.aging(cid, td), money_cols=(1,2,3,4,5,6))
+
+    def _fill_table(self, t, rows, money_cols=()):
+        t.setRowCount(0)
+        for r in rows:
+            i = t.rowCount(); t.insertRow(i)
+            is_total = str(r[0]).lower().startswith(("total","grand","net profit","net loss"))
+            for c, val in enumerate(r):
+                if c in money_cols and isinstance(val, (int, float)):
+                    it = QtWidgets.QTableWidgetItem(fmt_amt(val) if val else "")
+                    it.setTextAlignment(QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
+                else:
+                    it = QtWidgets.QTableWidgetItem(str(val) if val is not None else "")
+                if is_total:
+                    f = it.font(); f.setBold(True); it.setFont(f)
+                t.setItem(i, c, it)
+
+    def _export_fs_pdf(self, kind, title):
+        path, _ = QtWidgets.QFileDialog.getSaveFileName(self, "Save PDF", f"{kind}.pdf", "PDF (*.pdf)")
+        if not path: return
+        cid = self.fs_company.currentData()
+        fd  = self.fs_from.date().toString("yyyy-MM-dd")
+        td  = self.fs_to.date().toString("yyyy-MM-dd")
+        if kind == "tb":
+            pdf_export.export_financial_pdf(path, title, ["Account / Head","Debit","Credit"],
+                                            rep.trial_balance(cid, fd, td), fd, td, money_cols=(1,2))
+        elif kind == "pl":
+            pdf_export.export_financial_pdf(path, title, ["Head","Amount"],
+                                            rep.profit_and_loss(cid, fd, td), fd, td, money_cols=(1,))
+        elif kind == "bs":
+            pdf_export.export_financial_pdf(path, title, ["Head","Amount"],
+                                            rep.balance_sheet(cid, fd, td), fd, td, money_cols=(1,))
+        else:
+            pdf_export.export_financial_pdf(
+                path, title,
+                ["Party","Current","1-30","31-60","61-90",">90","Total"],
+                rep.aging(cid, td), fd, td, money_cols=(1,2,3,4,5,6))
+        QtWidgets.QMessageBox.information(self, "Saved", path)
+
+    # ----------------------------- Operational exports (legacy) ----------------------------- #
+    def _legacy_tab(self):
+        w = QtWidgets.QWidget()
+        v = QtWidgets.QVBoxLayout(w)
         f = QtWidgets.QFormLayout()
         self.cb_report = QtWidgets.QComboBox()
         self.cb_report.addItems([
@@ -28,7 +146,6 @@ class ReportsPage(QtWidgets.QWidget):
         self.cb_party   = QtWidgets.QComboBox()
         self.cb_company = QtWidgets.QComboBox()
         self._load_combos()
-
         f.addRow("Report",       self.cb_report)
         f.addRow("Scope",        self.cb_scope)
         f.addRow("From",         self.d_from)
@@ -36,13 +153,13 @@ class ReportsPage(QtWidgets.QWidget):
         f.addRow("Company (opt)", self.cb_company)
         f.addRow("Party (opt)",   self.cb_party)
         v.addLayout(f)
-
         btns = QtWidgets.QHBoxLayout()
         bx = QtWidgets.QPushButton("Export Excel"); bx.clicked.connect(self._export_xlsx); btns.addWidget(bx)
         bp = QtWidgets.QPushButton("Export PDF");   bp.clicked.connect(self._export_pdf);  btns.addWidget(bp)
         btns.addStretch(1)
         v.addLayout(btns)
         v.addStretch(1)
+        return w
 
     def _load_combos(self):
         db = database.current()
@@ -58,36 +175,29 @@ class ReportsPage(QtWidgets.QWidget):
         return path
 
     def _export_xlsx(self):
-        rep = self.cb_report.currentIndex()
+        rep_i = self.cb_report.currentIndex()
         fd = self.d_from.date().toString("yyyy-MM-dd"); td = self.d_to.date().toString("yyyy-MM-dd")
         path = self._get_path("xlsx")
         if not path: return
-        if rep == 0:
-            excel_export.export_debtors_xlsx(path, td)
-        elif rep == 1:
-            excel_export.export_ledger_xlsx(path, self.cb_company.currentData() or 1,
-                                            self.cb_party.currentData() or 1, fd, td)
-        elif rep == 2:
-            excel_export.export_cash_sheet_xlsx(path, td)
-        else:
-            excel_export.export_discounts_xlsx(path, fd, td, self.cb_scope.currentText())
+        if rep_i == 0:   excel_export.export_debtors_xlsx(path, td)
+        elif rep_i == 1: excel_export.export_ledger_xlsx(path, self.cb_company.currentData() or 1,
+                                                         self.cb_party.currentData() or 1, fd, td)
+        elif rep_i == 2: excel_export.export_cash_sheet_xlsx(path, td)
+        else:            excel_export.export_discounts_xlsx(path, fd, td, self.cb_scope.currentText())
         QtWidgets.QMessageBox.information(self, "Saved", path)
 
     def _export_pdf(self):
-        rep = self.cb_report.currentIndex()
+        rep_i = self.cb_report.currentIndex()
         fd = self.d_from.date().toString("yyyy-MM-dd"); td = self.d_to.date().toString("yyyy-MM-dd")
         path = self._get_path("pdf")
         if not path: return
-        if rep == 0:
-            pdf_export.export_debtors_pdf(path, td)
-        elif rep == 1:
-            pdf_export.export_ledger_pdf(path, self.cb_company.currentData() or 1,
-                                         self.cb_party.currentData() or 1, fd, td)
-        elif rep == 2:
-            pdf_export.export_cash_sheet_pdf(path, td)
-        else:
-            pdf_export.export_discounts_pdf(path, fd, td, self.cb_scope.currentText())
+        if rep_i == 0:   pdf_export.export_debtors_pdf(path, td)
+        elif rep_i == 1: pdf_export.export_ledger_pdf(path, self.cb_company.currentData() or 1,
+                                                      self.cb_party.currentData() or 1, fd, td)
+        elif rep_i == 2: pdf_export.export_cash_sheet_pdf(path, td)
+        else:            pdf_export.export_discounts_pdf(path, fd, td, self.cb_scope.currentText())
         QtWidgets.QMessageBox.information(self, "Saved", path)
 
     def refresh(self, _f):
         self._load_combos()
+        self._refresh_fs()

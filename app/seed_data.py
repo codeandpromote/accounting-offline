@@ -227,15 +227,15 @@ def seed_all(db: DB, user: str = "ADMIN") -> None:
         db.execute("INSERT OR IGNORE INTO users(username,role,is_active,created_at) VALUES(?,?,1,?)",
                    ("ADMIN", "ADMIN", now))
 
-        # Companies
+        # Companies — all seeded entities are West Bengal registrations
         for c in COMPANIES:
             db.execute(
                 "INSERT OR IGNORE INTO companies(short_code,legal_name,address,state_pin,"
-                "udyam_no,cin_no,gstin,email,phone,fy_start,fy_end,opening_cash,is_active)"
-                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,1)",
+                "udyam_no,cin_no,gstin,email,phone,fy_start,fy_end,opening_cash,is_active,state_code)"
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,1,?)",
                 (c["short_code"], c["legal_name"], c["address"], c["state_pin"],
                  c["udyam_no"], c["cin_no"], c["gstin"], c["email"], c["phone"],
-                 c["fy_start"], c["fy_end"], c["opening_cash"]),
+                 c["fy_start"], c["fy_end"], c["opening_cash"], "19"),
             )
 
         comp_id = {r["short_code"]: r["company_id"]

@@ -45,6 +45,47 @@ def _doc(path, landscape_=False, title: str = ""):
     return doc
 
 
+# ---------- Generic financial statement table ----------
+
+def export_financial_pdf(path: str, title: str, headers: list[str],
+                         rows: list[tuple], fd: str, td: str,
+                         money_cols: tuple[int, ...] = ()) -> None:
+    doc = _doc(path, landscape_=len(headers) > 3, title=title)
+    flow = []
+    flow.append(Paragraph(f"<b>{title}</b>", _h1))
+    flow.append(Paragraph(f"{iso_to_display(fd)} to {iso_to_display(td)}", _center))
+    flow.append(Spacer(1, 4*mm))
+    data = [headers]
+    for r in rows:
+        line = []
+        for c, v in enumerate(r):
+            if v is None:
+                line.append("")
+            elif c in money_cols and isinstance(v, (int, float)):
+                line.append(fmt_amt(v) if v else "")
+            else:
+                line.append(str(v))
+        data.append(line)
+    tbl = Table(data, repeatRows=1)
+    style = TableStyle([
+        ("FONTNAME", (0,0), (-1,0), "Helvetica-Bold"),
+        ("BACKGROUND", (0,0), (-1,0), colors.HexColor("#e6eef7")),
+        ("FONTSIZE", (0,0), (-1,-1), 9),
+        ("GRID", (0,0), (-1,-1), 0.25, colors.grey),
+    ])
+    for c in money_cols:
+        style.add("ALIGN", (c, 0), (c, -1), "RIGHT")
+    # Bold totals rows (text-first-column heuristic)
+    for i, r in enumerate(data[1:], start=1):
+        head = (r[0] or "").strip().lower()
+        if head.startswith(("total","grand","net profit","net loss")):
+            style.add("FONTNAME",  (0,i), (-1,i), "Helvetica-Bold")
+            style.add("BACKGROUND",(0,i), (-1,i), colors.HexColor("#f4f8fb"))
+    tbl.setStyle(style)
+    flow.append(tbl)
+    doc.build(flow)
+
+
 # ---------- Debtors ----------
 
 def export_debtors_pdf(path: str, as_on_iso: str) -> None:
