@@ -40,6 +40,16 @@ def load_column_widths(key: str) -> list[int] | None:
     return _load().get("col_widths", {}).get(key)
 
 
+def get_theme() -> str:
+    """Return 'light' or 'dark'; defaults to 'light'."""
+    v = _load().get("theme", "light")
+    return "dark" if v == "dark" else "light"
+
+
+def set_theme(mode: str) -> None:
+    s = _load(); s["theme"] = "dark" if mode == "dark" else "light"; _save(s)
+
+
 def attach_column_persistence(table, key: str) -> None:
     """Wire a QTableWidget to persist its column widths on change, and restore
     them on construction."""

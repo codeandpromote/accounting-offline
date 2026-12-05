@@ -190,11 +190,25 @@ class ReportsPage(QtWidgets.QWidget):
         f.addRow("", hint)
         v.addLayout(f)
         btns = QtWidgets.QHBoxLayout()
+        bv = QtWidgets.QPushButton("Preview"); bv.clicked.connect(self._preview_legacy); btns.addWidget(bv)
         bx = QtWidgets.QPushButton("Export Excel"); bx.clicked.connect(self._export_xlsx); btns.addWidget(bx)
         bp = QtWidgets.QPushButton("Export PDF");   bp.clicked.connect(self._export_pdf);  btns.addWidget(bp)
         btns.addStretch(1)
         v.addLayout(btns)
-        v.addStretch(1)
+        self.lg_status = QtWidgets.QLabel("")
+        v.addWidget(self.lg_status)
+        self.lg_preview = QtWidgets.QTableWidget(0, 1)
+        self.lg_preview.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
+        self.lg_preview.setAlternatingRowColors(True)
+        self.lg_preview.verticalHeader().setVisible(False)
+        v.addWidget(self.lg_preview, 1)
+        self.cb_report.currentIndexChanged.connect(self._preview_legacy)
+        self.d_from.dateChanged.connect(self._preview_legacy)
+        self.d_to.dateChanged.connect(self._preview_legacy)
+        self.cb_company.currentIndexChanged.connect(self._preview_legacy)
+        self.cb_party.currentIndexChanged.connect(self._preview_legacy)
+        self.cb_scope.currentIndexChanged.connect(self._preview_legacy)
+        QtCore.QTimer.singleShot(0, self._preview_legacy)
         return w
 
     def _load_combos(self):
@@ -238,6 +252,186 @@ class ReportsPage(QtWidgets.QWidget):
         else:            pdf_export.export_discounts_pdf(path, fd, td, self.cb_scope.currentText())
         QtWidgets.QMessageBox.information(self, "Saved", path)
 
+    # -------- Inline preview for legacy exports -------- #
+    def _preview_legacy(self):
+        try:
+            rep_i = self.cb_report.currentIndex()
+            fd = self.d_from.date().toString("yyyy-MM-dd")
+            td = self.d_to.date().toString("yyyy-MM-dd")
+            cid = self.cb_company.currentData()
+            pid = self.cb_party.currentData()
+            if rep_i == 0:   headers, rows = self._prev_pending("debtors", td)
+            elif rep_i == 1: headers, rows = self._prev_pending("creditors", td)
+            elif rep_i == 2: headers, rows = self._prev_pending("both", td)
+            elif rep_i == 3: headers, rows = self._prev_ledger(cid or 1, pid or 1, fd, td)
+            elif rep_i == 4: headers, rows = self._prev_cash_sheet(td)
+            else:            headers, rows = self._prev_discounts(fd, td, self.cb_scope.currentText())
+        except Exception as e:
+            self.lg_status.setText(f"Preview error: {e}")
+            self.lg_preview.setRowCount(0); self.lg_preview.setColumnCount(0)
+            return
+        self._fill_preview(headers, rows)
+        self.lg_status.setText(f"{len(rows)} row(s)")
+
+    def _fill_preview(self, headers, rows):
+        t = self.lg_preview
+        t.clear()
+        t.setColumnCount(len(headers))
+        t.setHorizontalHeaderLabels(headers)
+        t.setRowCount(len(rows))
+        hh = t.horizontalHeader()
+        for i in range(len(headers)):
+            hh.setSectionResizeMode(i, QtWidgets.QHeaderView.ResizeToContents)
+        if headers:
+            hh.setSectionResizeMode(min(2, len(headers)-1), QtWidgets.QHeaderView.Stretch)
+        for r, row in enumerate(rows):
+            is_total = any(isinstance(v, str) and v.strip().lower().startswith(
+                ("subtotal", "grand total", "total ", "total:")) for v in row)
+            for c, val in enumerate(row):
+                if isinstance(val, (int, float)):
+                    it = QtWidgets.QTableWidgetItem()
+                    it.setData(QtCore.Qt.DisplayRole, float(val))
+                    it.setText(fmt_amt(val) if val else "")
+                    it.setTextAlignment(QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
+                else:
+                    it = QtWidgets.QTableWidgetItem("" if val is None else str(val))
+                if is_total:
+                    f = it.font(); f.setBold(True); it.setFont(f)
+                t.setItem(r, c, it)
+
+    def _prev_pending(self, view, as_on_iso):
+        db = database.current()
+        where = "b.status<>'SETTLED'"
+        if view == "debtors":   where += " AND b.dr_cr='Dr'"
+        elif view == "creditors": where += " AND b.dr_cr='Cr'"
+        rows = db.fetchall(
+            "SELECT p.party_name, b.bill_date, b.ref_no, b.opening_amount, "
+            "       b.pending_amount, b.dr_cr, b.due_date "
+            "FROM pending_bills b JOIN parties p ON p.party_id=b.party_id "
+            f"WHERE {where} ORDER BY p.party_name, b.bill_date")
+        if view == "both":
+            headers = ["Date","Ref","Party","Debit Opening","Credit Opening",
+                       "Debit Pending","Credit Pending","Due"]
+        else:
+            headers = ["Date","Ref","Party","Opening","Pending","Due"]
+        out = []
+        last = None; dr=cr=op=pe=0.0
+        grand = [0.0]*4
+        for r in rows:
+            party = r["party_name"]
+            if last and party != last:
+                if view == "both":
+                    out.append(["", "", f"Subtotal: {last}", dr, cr, op, pe, ""])
+                else:
+                    out.append(["", "", f"Subtotal: {last}", dr, op, ""])
+                dr=cr=op=pe=0.0
+            if view == "both":
+                d_op = r["opening_amount"] if r["dr_cr"]=="Dr" else 0
+                c_op = r["opening_amount"] if r["dr_cr"]=="Cr" else 0
+                d_pe = r["pending_amount"] if r["dr_cr"]=="Dr" else 0
+                c_pe = r["pending_amount"] if r["dr_cr"]=="Cr" else 0
+                out.append([iso_to_display(r["bill_date"]), r["ref_no"] or "", party,
+                            d_op, c_op, d_pe, c_pe, iso_to_display(r["due_date"])])
+                dr += d_op; cr += c_op; op += d_pe; pe += c_pe
+                grand[0] += d_op; grand[1] += c_op; grand[2] += d_pe; grand[3] += c_pe
+            else:
+                out.append([iso_to_display(r["bill_date"]), r["ref_no"] or "", party,
+                            float(r["opening_amount"]), float(r["pending_amount"]),
+                            iso_to_display(r["due_date"])])
+                dr += float(r["opening_amount"]); op += float(r["pending_amount"])
+                grand[0] += float(r["opening_amount"]); grand[2] += float(r["pending_amount"])
+            last = party
+        if last:
+            if view == "both":
+                out.append(["", "", f"Subtotal: {last}", dr, cr, op, pe, ""])
+                out.append(["", "", "Grand Total", grand[0], grand[1], grand[2], grand[3], ""])
+            else:
+                out.append(["", "", f"Subtotal: {last}", dr, op, ""])
+                out.append(["", "", "Grand Total", grand[0], grand[2], ""])
+        return headers, out
+
+    def _prev_ledger(self, company_id, party_id, fd, td):
+        db = database.current()
+        rows = db.fetchall(
+            "SELECT entry_date, to_by, particulars, vch_type_label, vch_no, debit, credit "
+            "FROM voucher_ledger_lines WHERE company_id=? AND party_id=? "
+            "AND entry_date BETWEEN ? AND ? ORDER BY entry_date, line_id",
+            (company_id, party_id, fd, td))
+        headers = ["Date","To/By","Particulars","Type","Vch #","Debit","Credit"]
+        out = []
+        tdr = tcr = 0.0
+        for r in rows:
+            out.append([iso_to_display(r["entry_date"]), r["to_by"] or "",
+                        r["particulars"] or "", r["vch_type_label"] or "",
+                        r["vch_no"] or "", float(r["debit"] or 0), float(r["credit"] or 0)])
+            tdr += float(r["debit"] or 0); tcr += float(r["credit"] or 0)
+        out.append(["", "", "Total", "", "", tdr, tcr])
+        return headers, out
+
+    def _prev_cash_sheet(self, iso_date):
+        from ..exports.excel_export import _cash_sheet_data
+        data = _cash_sheet_data(iso_date)
+        headers = ["Sl.No.","Party Name","Amount","Bank","Company",
+                   "", "Sl.No.","Party Name","Amount"]
+        # Build both sides, then merge row-by-row (zip-longest style)
+        left = [["", "Opening Balance", data["opening"], "", ""]]
+        sl = 0
+        receipts_total = 0.0
+        for label, items in data["receipt_groups"]:
+            gtot = 0.0
+            for party, amt, bank, comp in items:
+                sl += 1
+                left.append([sl, party, amt, bank, comp])
+                gtot += amt
+            sl += 1
+            left.append([sl, f"Subtotal: {label}", gtot, "", ""])
+            receipts_total += gtot
+        left.append(["", "Total Receipts", receipts_total, "", ""])
+        payments_total = sum(amt for _, items in data["payment_sections"] for _, amt in items)
+        left.append(["", "Total Payments Released", payments_total, "", ""])
+        left.append(["", "Closing Balance",
+                     data["opening"] + receipts_total - payments_total, "", ""])
+
+        right = []
+        for section, items in data["payment_sections"]:
+            right.append([section, "", "", ""])
+            right.append(["Sl.No.", "Party Name", "Amount", "section-head"])
+            tot = 0.0
+            for i, (party, amt) in enumerate(items, 1):
+                right.append([i, party, amt, ""])
+                tot += amt
+            right.append(["", "Total", tot, "total"])
+            right.append(["", "", "", "spacer"])
+
+        n = max(len(left), len(right))
+        out = []
+        for i in range(n):
+            lrow = left[i] if i < len(left) else ["", "", "", "", ""]
+            rrow = right[i] if i < len(right) else ["", "", "", ""]
+            out.append(lrow + [""] + rrow[:3])
+        return headers, out
+
+    def _prev_discounts(self, fd, td, scope):
+        db = database.current()
+        rows = db.fetchall(
+            "SELECT p.party_name, c.short_code, v.voucher_date, v.voucher_type, "
+            "       v.voucher_no, v.discount_type, v.discount_value, v.discount_amount "
+            "FROM vouchers v LEFT JOIN parties p ON p.party_id=v.party_id "
+            "LEFT JOIN companies c ON c.company_id=v.company_id "
+            "WHERE v.discount_amount > 0 AND v.voucher_date BETWEEN ? AND ? "
+            "ORDER BY p.party_name, v.voucher_date", (fd, td))
+        headers = ["Party","Company","Date","Type","Vch #","Disc. type","Disc. value","Disc. amount"]
+        out = []; total = 0.0
+        for r in rows:
+            amt = float(r["discount_amount"] or 0)
+            out.append([r["party_name"] or "", r["short_code"] or "",
+                        iso_to_display(r["voucher_date"]), r["voucher_type"],
+                        r["voucher_no"] or "", r["discount_type"],
+                        float(r["discount_value"] or 0), amt])
+            total += amt
+        out.append(["", "", "", "", "", "", "Total", total])
+        return headers, out
+
     def refresh(self, f):
         self._load_combos()
         # Sync Financial Statements pickers to the global toolbar
@@ -258,3 +452,4 @@ class ReportsPage(QtWidgets.QWidget):
         self.d_from.setDate(QtCore.QDate.fromString(f["from_date"], "yyyy-MM-dd"))
         self.d_to.setDate(QtCore.QDate.fromString(f["to_date"],     "yyyy-MM-dd"))
         self._refresh_fs()
+        self._preview_legacy()

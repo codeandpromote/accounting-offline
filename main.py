@@ -32,7 +32,8 @@ def main() -> int:
     QtCore.QCoreApplication.setOrganizationName("PendriveAccounts")
 
     app = QtWidgets.QApplication(sys.argv)
-    theme.apply(app)
+    from app import ui_state
+    theme.apply(app, mode=ui_state.get_theme())
 
     # Login / first-run
     dlg = LoginDialog()

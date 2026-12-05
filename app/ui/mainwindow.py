@@ -112,6 +112,13 @@ class MainWindow(QtWidgets.QMainWindow):
         apply_btn.clicked.connect(self._on_filters_changed)
         bar.addWidget(apply_btn)
 
+        # Live filter triggers: changes propagate without pressing Apply.
+        self.search.returnPressed.connect(self._on_filters_changed)
+        self.search.textChanged.connect(self._schedule_filter_apply)
+        self.company_combo.currentIndexChanged.connect(self._on_filters_changed)
+        self.date_from.dateChanged.connect(self._schedule_filter_apply)
+        self.date_to.dateChanged.connect(self._schedule_filter_apply)
+
         spacer = QtWidgets.QWidget(); spacer.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Preferred)
         bar.addWidget(spacer)
 
@@ -120,13 +127,54 @@ class MainWindow(QtWidgets.QMainWindow):
         new_btn.clicked.connect(self._open_new_entry)
         bar.addWidget(new_btn)
 
+        # Theme toggle (sun / moon) — persists to ui_state and swaps on the fly.
+        from .. import ui_state
+        self._theme_btn = QtWidgets.QPushButton()
+        self._theme_btn.setToolTip("Toggle light / dark theme")
+        self._refresh_theme_btn()
+        self._theme_btn.clicked.connect(self._toggle_theme)
+        bar.addWidget(self._theme_btn)
+
         self.user_btn = QtWidgets.QPushButton(f"👤  {session.user()}")
         self.user_btn.setToolTip("Switch user (operators sign in with their PIN)")
         self.user_btn.clicked.connect(self._switch_user)
         bar.addWidget(self.user_btn)
 
-        lock_btn = QtWidgets.QPushButton("🔒  Lock"); lock_btn.clicked.connect(self._lock_now)
+        # Prominent red Lock button, pinned top-right.
+        lock_btn = QtWidgets.QPushButton("🔒  Lock Now")
+        lock_btn.setToolTip("Lock the session immediately (Ctrl+L)")
+        lock_btn.setShortcut("Ctrl+L")
+        lock_btn.setStyleSheet(
+            "QPushButton { background: #dc2626; color: #ffffff; font-weight: 700; "
+            "              padding: 6px 16px; border: 1px solid #b91c1c; border-radius: 6px; }"
+            "QPushButton:hover { background: #b91c1c; }")
+        lock_btn.clicked.connect(self._lock_now)
         bar.addWidget(lock_btn)
+
+        # Debounce timer for text/date changes so each keystroke doesn't
+        # re-run every page refresh.
+        self._filter_debounce = QtCore.QTimer(self)
+        self._filter_debounce.setSingleShot(True)
+        self._filter_debounce.setInterval(400)
+        self._filter_debounce.timeout.connect(self._on_filters_changed)
+
+    def _schedule_filter_apply(self, *_):
+        if hasattr(self, "_filter_debounce"):
+            self._filter_debounce.start()
+
+    def _refresh_theme_btn(self):
+        from . import theme
+        self._theme_btn.setText("🌙  Dark" if theme.current_mode() == "light" else "☀  Light")
+
+    def _toggle_theme(self):
+        from . import theme
+        from .. import ui_state
+        new_mode = "dark" if theme.current_mode() == "light" else "light"
+        theme.set_mode(new_mode)
+        ui_state.set_theme(new_mode)
+        self._refresh_theme_btn()
+        self.toasts.show(f"{new_mode.title()} theme — restart for inline-styled widgets to catch up",
+                         "info", ms=3000)
 
     def _open_new_entry(self):
         from .new_entry_dialog import NewEntryDialog
@@ -250,6 +298,7 @@ class MainWindow(QtWidgets.QMainWindow):
             "company_id": cid,
             "from_date": from_q.strftime("%Y-%m-%d"),
             "to_date":   to_q.strftime("%Y-%m-%d"),
+            "search":    self.search.text().strip(),
         }
 
     def _on_filters_changed(self):

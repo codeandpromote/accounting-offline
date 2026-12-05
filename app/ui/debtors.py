@@ -331,6 +331,9 @@ class DebtorsPage(QtWidgets.QWidget):
             self.main.toasts.show("PDF exported", "success")
 
     def refresh(self, f: dict):
+        g = (f or {}).get("search") or ""
+        if g and not self.q.text().strip():
+            self.q.setText(g)
         if "to_date" in f:
             self.d_as_on.setDate(QtCore.QDate.fromString(f["to_date"], "yyyy-MM-dd"))
         self._filter_cid = f.get("company_id")

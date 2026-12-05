@@ -249,57 +249,156 @@ def export_ledger_xlsx(path: str, company_id: int, party_id: int, fd: str, td: s
 
 # ---------- Cash sheet ----------
 
-def export_cash_sheet_xlsx(path: str, iso_date: str) -> None:
+def _cash_sheet_data(iso_date: str) -> dict:
+    """Prepare receipts (grouped by bank + company) and payments (by sub-section).
+
+    Returns:
+        {"opening": float,
+         "receipt_groups": [(label, [(party, amount, bank, company)])],
+         "payment_sections": [(section_title, [(party, amount)])]}
+    """
     db = database.current()
-    wb = Workbook(); ws = wb.active; ws.title = "Cash Sheet"
-    ws["A1"] = "CASH SHEET"; ws["A1"].font = Font(bold=True, size=14)
-    ws["C1"] = f"Date: {iso_to_display(iso_date)}"
+    opening = 0.0
+    try:
+        row = db.fetchone(
+            "SELECT COALESCE(SUM(opening_balance),0) AS o FROM bank_accounts")
+        opening = float(row["o"]) if row else 0.0
+    except Exception:
+        opening = 0.0
     rows = db.fetchall(
         "SELECT v.voucher_type, v.sub_section, v.payment_mode, v.gross_amount, "
-        "       c.short_code, p.party_name, v.narration "
-        "FROM vouchers v LEFT JOIN companies c ON c.company_id=v.company_id "
+        "       c.short_code, p.party_name, v.narration, "
+        "       ba.account_name AS bank_name "
+        "FROM vouchers v "
+        "LEFT JOIN companies c ON c.company_id=v.company_id "
         "LEFT JOIN parties p ON p.party_id=v.party_id "
+        "LEFT JOIN bank_accounts ba ON ba.account_id=v.bank_account_id "
         "WHERE v.voucher_date=? AND v.voucher_type IN "
         "      ('CASH_IN','CASH_OUT','RECEIPT','PAYMENT') "
         "ORDER BY v.voucher_id", (iso_date,))
-    r = 3
-    for i, h in enumerate(["Sl.No.","Party / Head","Section","Mode","Company","Amount",
-                            "Inflow","Outflow"], 1):
-        c = ws.cell(row=r, column=i, value=h); c.font=_BOLD; c.fill=_FILL_HDR; c.border=_BOX
-    ws.column_dimensions["G"].hidden = True
-    ws.column_dimensions["H"].hidden = True
-    r += 1
-    first = r
-    for i, row in enumerate(rows, 1):
-        ws.cell(row=r, column=1, value=i)
-        label = row["party_name"] or ""
-        if row["narration"]: label += f" — {row['narration']}"
-        ws.cell(row=r, column=2, value=label)
-        ws.cell(row=r, column=3, value=row["sub_section"] or "")
-        ws.cell(row=r, column=4, value=row["payment_mode"] or "")
-        ws.cell(row=r, column=5, value=row["short_code"] or "")
-        c = ws.cell(row=r, column=6, value=float(row["gross_amount"])); c.number_format = _NUM
-        is_in = row["voucher_type"] in ("CASH_IN","RECEIPT")
-        ws.cell(row=r, column=7, value=float(row["gross_amount"]) if is_in else 0).number_format = _NUM
-        ws.cell(row=r, column=8, value=float(row["gross_amount"]) if not is_in else 0).number_format = _NUM
-        for col in range(1, 7):
+
+    receipt_groups: dict[tuple[str, str], list] = {}
+    payment_sections: dict[str, list] = {}
+    for r in rows:
+        party = r["party_name"] or ""
+        if r["narration"]:
+            party = f"{party} — {r['narration']}" if party else r["narration"]
+        amt = float(r["gross_amount"] or 0)
+        is_in = r["voucher_type"] in ("CASH_IN", "RECEIPT")
+        if is_in:
+            bank = (r["bank_name"] or r["payment_mode"] or "CASH").upper()
+            comp = (r["short_code"] or "").upper()
+            key = (bank, comp)
+            receipt_groups.setdefault(key, []).append((party, amt, bank, comp))
+        else:
+            section = (r["sub_section"] or "OTHER").upper()
+            payment_sections.setdefault(section, []).append((party, amt))
+
+    rg_sorted = sorted(receipt_groups.items(), key=lambda kv: (kv[0][0], kv[0][1]))
+    rg_list = [(f"{b} {c}".strip(), items) for (b, c), items in rg_sorted]
+    ps_list = sorted(payment_sections.items(), key=lambda kv: kv[0])
+    return {"opening": opening, "receipt_groups": rg_list, "payment_sections": ps_list}
+
+
+def export_cash_sheet_xlsx(path: str, iso_date: str) -> None:
+    db = database.current()
+    data = _cash_sheet_data(iso_date)
+    wb = Workbook(); ws = wb.active; ws.title = "Cash Sheet"
+    ws["A1"] = "CASH SHEET"; ws["A1"].font = Font(bold=True, size=14)
+    ws["C1"] = f"Date: {iso_to_display(iso_date)}"
+    ws["A2"] = "Opening Balance"
+    c = ws.cell(row=2, column=3, value=data["opening"]); c.number_format = _NUM
+    ws["A2"].font = _BOLD
+
+    # Left-side receipts header on row 3
+    for i, h in enumerate(["Sl.No.","Party Name","Amount","Bank","Company"], 1):
+        c = ws.cell(row=3, column=i, value=h); c.font=_BOLD; c.fill=_FILL_HDR; c.border=_BOX
+
+    r = 4
+    first_amount_row = r
+    sl = 0
+    for label, items in data["receipt_groups"]:
+        group_start = r
+        for party, amt, bank, comp in items:
+            sl += 1
+            ws.cell(row=r, column=1, value=sl)
+            ws.cell(row=r, column=2, value=party)
+            c = ws.cell(row=r, column=3, value=amt); c.number_format = _NUM
+            ws.cell(row=r, column=4, value=bank)
+            ws.cell(row=r, column=5, value=comp)
+            for col in range(1, 6):
+                ws.cell(row=r, column=col).border = _BOX
+            r += 1
+        # subtotal row
+        sl += 1
+        ws.cell(row=r, column=1, value=sl)
+        c = ws.cell(row=r, column=2, value=label); c.font = _BOLD
+        c = ws.cell(row=r, column=3,
+                    value=f"=SUM(C{group_start}:C{r-1})")
+        c.number_format = _NUM; c.font = _BOLD
+        for col in range(1, 6):
+            ws.cell(row=r, column=col).fill = PatternFill("solid", fgColor="f4f8fb")
             ws.cell(row=r, column=col).border = _BOX
         r += 1
-    last = r - 1
+    last_amount_row = r - 1
+    # Grand total of all receipts (data+subtotals divided by 2 would be wrong; use data only)
+    # We summed the ENTIRE amount column (including subtotals), so halve it:
+    # Simpler: sum only data rows — recompute by subtracting subtotals. Easiest fix:
+    # Keep track of data-only rows list.
+    # Instead, place a direct Python total:
+    receipts_total = sum(amt for _, items in data["receipt_groups"] for _, amt, *_ in items)
     r += 1
+    ws.cell(row=r, column=2, value="Total").font = _BOLD
+    c = ws.cell(row=r, column=3, value=receipts_total); c.number_format = _NUM; c.font = _BOLD
+    for col in range(1, 6):
+        ws.cell(row=r, column=col).fill = _FILL_HDR
+        ws.cell(row=r, column=col).border = _BOX
+    r += 2
+
+    payments_total = sum(amt for _, items in data["payment_sections"] for _, amt in items)
     ws.cell(row=r, column=2, value="Total Payments Received").font = _BOLD
-    c = ws.cell(row=r, column=6, value=f"=SUM(G{first}:G{last})"); c.number_format = _NUM; c.font = _BOLD
+    c = ws.cell(row=r, column=3, value=receipts_total); c.number_format = _NUM; c.font = _BOLD
+    pay_recv_row = r
     r += 1
     ws.cell(row=r, column=2, value="Total Payments Released").font = _BOLD
-    c = ws.cell(row=r, column=6, value=f"=SUM(H{first}:H{last})"); c.number_format = _NUM; c.font = _BOLD
+    c = ws.cell(row=r, column=3, value=payments_total); c.number_format = _NUM; c.font = _BOLD
+    pay_rel_row = r
     r += 1
-    ws.cell(row=r, column=2, value="Net Movement").font = _BOLD
-    c = ws.cell(row=r, column=6, value=f"=F{r-2}-F{r-1}"); c.number_format = _NUM; c.font = _BOLD
-    for rr in (r-2, r-1, r):
-        for col in range(1, 7):
+    ws.cell(row=r, column=2, value="Closing Balance").font = _BOLD
+    c = ws.cell(row=r, column=3, value=f"=C2+C{pay_recv_row}-C{pay_rel_row}")
+    c.number_format = _NUM; c.font = _BOLD
+    for rr in (pay_recv_row, pay_rel_row, r):
+        for col in range(1, 6):
             ws.cell(row=rr, column=col).fill = _FILL_HDR
             ws.cell(row=rr, column=col).border = _BOX
-    _autofit(ws, [8, 48, 22, 10, 10, 18, 0, 0])
+
+    # Right-side payments — columns H-J (8-10)
+    rr = 2
+    for section, items in data["payment_sections"]:
+        c = ws.cell(row=rr, column=8, value=section); c.font = _BOLD; c.fill = _FILL_HDR
+        for col in (8, 9, 10):
+            ws.cell(row=rr, column=col).border = _BOX
+        rr += 1
+        for i, h in enumerate(["Sl.No.","Party Name","Amount"], 8):
+            cc = ws.cell(row=rr, column=i, value=h); cc.font=_BOLD; cc.fill=_FILL_HDR; cc.border=_BOX
+        rr += 1
+        sec_start = rr
+        for i, (party, amt) in enumerate(items, 1):
+            ws.cell(row=rr, column=8, value=i)
+            ws.cell(row=rr, column=9, value=party)
+            c = ws.cell(row=rr, column=10, value=amt); c.number_format = _NUM
+            for col in (8, 9, 10):
+                ws.cell(row=rr, column=col).border = _BOX
+            rr += 1
+        ws.cell(row=rr, column=9, value="Total").font = _BOLD
+        c = ws.cell(row=rr, column=10, value=f"=SUM(J{sec_start}:J{rr-1})")
+        c.number_format = _NUM; c.font = _BOLD
+        for col in (8, 9, 10):
+            ws.cell(row=rr, column=col).fill = PatternFill("solid", fgColor="f4f8fb")
+            ws.cell(row=rr, column=col).border = _BOX
+        rr += 2
+
+    _autofit(ws, [8, 42, 16, 10, 10, 4, 4, 8, 42, 16, 4])
     ws.freeze_panes = "A4"
     wb.save(path)
 

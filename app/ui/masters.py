@@ -503,9 +503,9 @@ class MastersPage(QtWidgets.QWidget):
             "accounts and user accounts are KEPT.\n\nThis cannot be undone. Continue?",
             QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No, QtWidgets.QMessageBox.No)
         if reply != QtWidgets.QMessageBox.Yes: return
-        text, ok = QtWidgets.QInputDialog.getText(self, "Final confirmation",
-            "Type RESET to continue:")
-        if not ok or text.strip() != "RESET": return
+        text, ok = QtWidgets.QInputDialog.getText(self, "Confirm",
+            "Type  RESET  to continue")
+        if not ok or text.strip().upper() != "RESET": return
         backup = self._auto_backup("reset")
         db = database.current()
         try:
@@ -538,9 +538,9 @@ class MastersPage(QtWidgets.QWidget):
             "A backup of the current DB is written to backups/ first. Continue?",
             QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No, QtWidgets.QMessageBox.No)
         if reply != QtWidgets.QMessageBox.Yes: return
-        text, ok = QtWidgets.QInputDialog.getText(self, "Final confirmation",
-            "Type FLUSH TRANSACTIONS to continue:")
-        if not ok or text.strip().upper() != "FLUSH TRANSACTIONS": return
+        text, ok = QtWidgets.QInputDialog.getText(self, "Confirm",
+            "Type  FLUSH  to continue")
+        if not ok or text.strip().upper() != "FLUSH": return
         backup = self._auto_backup("flush-tx")
         db = database.current()
         try:
@@ -575,9 +575,9 @@ class MastersPage(QtWidgets.QWidget):
             "Really flush everything?",
             QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No, QtWidgets.QMessageBox.No)
         if reply != QtWidgets.QMessageBox.Yes: return
-        text, ok = QtWidgets.QInputDialog.getText(self, "Final confirmation",
-            "Type ERASE EVERYTHING to continue:")
-        if not ok or text.strip().upper() != "ERASE EVERYTHING": return
+        text, ok = QtWidgets.QInputDialog.getText(self, "Confirm",
+            "Type  ERASE  to continue")
+        if not ok or text.strip().upper() != "ERASE": return
         backup = self._auto_backup("flush-all")
         db = database.current()
         try:

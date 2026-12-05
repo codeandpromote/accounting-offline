@@ -240,4 +240,8 @@ class VouchersBrowserPage(QtWidgets.QWidget):
             QtWidgets.QMessageBox.critical(self, "Reverse failed", str(e))
 
     def refresh(self, _f):
+        # Honour the global toolbar search so a single query propagates.
+        g = (_f or {}).get("search") or ""
+        if g and not self.q.text().strip():
+            self.q.setText(g)
         self._reload()
