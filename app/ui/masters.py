@@ -3,7 +3,7 @@ from __future__ import annotations
 import json, os, time
 from PySide6 import QtCore, QtGui, QtWidgets
 
-from .. import database, security, paths, debug as _debug
+from .. import database, security, paths, debug as _debug, backup as _bak
 
 
 class _TableAdmin(QtWidgets.QWidget):
@@ -380,11 +380,18 @@ class MastersPage(QtWidgets.QWidget):
         v.addWidget(box)
 
         # Backup / restore
-        box2 = QtWidgets.QGroupBox("Backup / Restore (AES-256 encrypted)")
-        h = QtWidgets.QHBoxLayout(box2)
+        box2 = QtWidgets.QGroupBox("Backup / Restore  —  AES-256-GCM + Argon2id, USB-bound")
+        bv = QtWidgets.QVBoxLayout(box2)
+        bv.addWidget(QtWidgets.QLabel(
+            "Backups are written to <code>backups/</code> on the pendrive. "
+            "Each is derived from your master password + the USB volume serial — "
+            "a stolen .enc file cannot be opened on another drive or without the password."))
+        h = QtWidgets.QHBoxLayout()
         bbak = QtWidgets.QPushButton("Backup Now"); bbak.clicked.connect(self._backup)
-        bres = QtWidgets.QPushButton("Restore from file"); bres.clicked.connect(self._restore)
-        h.addWidget(bbak); h.addWidget(bres); h.addStretch(1)
+        bres = QtWidgets.QPushButton("Restore from file…"); bres.clicked.connect(self._restore)
+        blst = QtWidgets.QPushButton("List backups"); blst.clicked.connect(self._show_backup_list)
+        h.addWidget(bbak); h.addWidget(bres); h.addWidget(blst); h.addStretch(1)
+        bv.addLayout(h)
         v.addWidget(box2)
 
         box3 = QtWidgets.QGroupBox("Diagnostics")
@@ -441,11 +448,19 @@ class MastersPage(QtWidgets.QWidget):
         return w
 
     def _auto_backup(self, tag: str) -> str | None:
-        """Take an encrypted backup before destructive ops. Returns the path."""
+        """Snapshot the current SQLCipher DB before destructive ops. Writes a
+        raw copy (already SQLCipher-encrypted at rest) with a `.db.enc` suffix.
+        The Restore dialog recognises this format via backup._restore_legacy.
+        Forces a WAL checkpoint first so the .db file actually contains all
+        pending writes."""
         try:
             import shutil, datetime as _dt
             src = paths.db_path()
             if not os.path.exists(src): return None
+            try:
+                database.current().execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            except Exception:
+                pass
             stamp = _dt.datetime.now().strftime("%Y%m%d-%H%M%S")
             dest = os.path.join(paths.backups_dir(), f"pre-{tag}-{stamp}.db.enc")
             shutil.copyfile(src, dest)
@@ -607,39 +622,76 @@ class MastersPage(QtWidgets.QWidget):
         self.old_pw.clear(); self.new_pw.clear(); self.new_pin.clear()
 
     def _backup(self):
-        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-        import secrets as _s
-        src = paths.db_path()
-        if not os.path.exists(src):
-            QtWidgets.QMessageBox.warning(self, "No DB", "Database not yet created."); return
-        out = os.path.join(paths.backups_dir(),
-                          time.strftime("accounting-%Y%m%d-%H%M%S.enc"))
-        cfg = security.read_config()
-        key = bytes.fromhex(cfg["db_salt"])[:32].ljust(32, b"\0")
-        aes = AESGCM(key)
-        nonce = _s.token_bytes(12)
-        with open(src, "rb") as f: data = f.read()
-        ct = aes.encrypt(nonce, data, None)
-        with open(out, "wb") as f: f.write(b"PAEB1" + nonce + ct)
-        database.current().log("ADMIN", "BACKUP", "db", out, {"size": len(data)})
-        QtWidgets.QMessageBox.information(self, "Backup", f"Saved: {out}")
+        pw, ok = QtWidgets.QInputDialog.getText(
+            self, "Backup — master password",
+            "Enter your master password. The backup is Argon2id-keyed to it + the USB serial.",
+            QtWidgets.QLineEdit.Password)
+        if not ok or not pw: return
+        try:
+            out = _bak.create_backup(pw, tag="manual")
+        except Exception as e:
+            QtWidgets.QMessageBox.critical(self, "Backup failed", str(e)); return
+        database.current().log("ADMIN", "BACKUP", "db", out, {"format": "PAEB2"})
+        QtWidgets.QMessageBox.information(self, "Backup saved",
+            f"Saved: {out}\n\n"
+            "This file is AES-256-GCM encrypted with an Argon2id-derived key, "
+            "bound to this USB and your master password.")
 
     def _restore(self):
-        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-        src, _ = QtWidgets.QFileDialog.getOpenFileName(self, "Choose backup", paths.backups_dir(), "Backups (*.enc)")
+        src, _ = QtWidgets.QFileDialog.getOpenFileName(
+            self, "Choose backup", paths.backups_dir(),
+            "Backups (*.enc *.db.enc)")
         if not src: return
-        cfg = security.read_config()
-        key = bytes.fromhex(cfg["db_salt"])[:32].ljust(32, b"\0")
-        aes = AESGCM(key)
-        with open(src, "rb") as f: blob = f.read()
-        if blob[:5] != b"PAEB1":
-            QtWidgets.QMessageBox.critical(self, "Bad backup", "File format not recognized."); return
-        pt = aes.decrypt(blob[5:17], blob[17:], None)
-        # Write to new file, swap on next launch
-        pend = paths.db_path() + ".restore"
-        with open(pend, "wb") as f: f.write(pt)
-        QtWidgets.QMessageBox.information(self, "Restored", "Backup decrypted to "
-                                          f"{pend}. Quit and replace accounting.db to complete.")
+        pw, ok = QtWidgets.QInputDialog.getText(
+            self, "Restore — master password",
+            "Enter the master password the backup was made with.",
+            QtWidgets.QLineEdit.Password)
+        if not ok: return
+        reply = QtWidgets.QMessageBox.question(
+            self, "Replace live database?",
+            "The current database will be REPLACED with the contents of the backup. "
+            "A copy of the current DB will be saved first.\n\n"
+            "The app will then quit — log in again on next launch.",
+            QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No, QtWidgets.QMessageBox.No)
+        if reply != QtWidgets.QMessageBox.Yes: return
+        # Safety backup of what we're about to overwrite
+        self._auto_backup("pre-restore")
+        try:
+            target = _bak.restore_backup(src, pw, apply_in_place=True)
+        except Exception as e:
+            QtWidgets.QMessageBox.critical(self, "Restore failed", str(e)); return
+        QtWidgets.QMessageBox.information(
+            self, "Restored",
+            f"Database restored into {target}.\n\n"
+            "The app will now quit — log in with the master password that the "
+            "backup was made with on next launch.")
+        QtWidgets.QApplication.instance().quit()
+
+    def _show_backup_list(self):
+        rows = _bak.list_backups()
+        if not rows:
+            QtWidgets.QMessageBox.information(self, "Backups",
+                f"No backups in {paths.backups_dir()}"); return
+        dlg = QtWidgets.QDialog(self); dlg.setWindowTitle("Backups on this pendrive")
+        dlg.resize(820, 480)
+        lay = QtWidgets.QVBoxLayout(dlg)
+        tbl = QtWidgets.QTableWidget(len(rows), 4)
+        tbl.setHorizontalHeaderLabels(["When", "Size (KB)", "Format", "Path"])
+        tbl.horizontalHeader().setStretchLastSection(True)
+        tbl.setSortingEnabled(True); tbl.setAlternatingRowColors(True)
+        tbl.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
+        for i, r in enumerate(rows):
+            tbl.setItem(i, 0, QtWidgets.QTableWidgetItem(time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(r["mtime"]))))
+            sz_it = QtWidgets.QTableWidgetItem()
+            sz_it.setData(QtCore.Qt.DisplayRole, round(r["size"]/1024, 1))
+            sz_it.setTextAlignment(QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
+            tbl.setItem(i, 1, sz_it)
+            tbl.setItem(i, 2, QtWidgets.QTableWidgetItem(r["format"]))
+            tbl.setItem(i, 3, QtWidgets.QTableWidgetItem(r["path"]))
+        lay.addWidget(tbl, 1)
+        bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Close)
+        bb.rejected.connect(dlg.reject); bb.accepted.connect(dlg.accept)
+        lay.addWidget(bb); dlg.exec()
 
     # ---- audit log ----
     def _audit_tab(self):

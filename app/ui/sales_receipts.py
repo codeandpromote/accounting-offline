@@ -140,10 +140,11 @@ class SalesReceiptsPage(QtWidgets.QWidget):
         self.s_disc.set_base(total)
 
     def _reload_combos(self):
-        """Idempotent: refresh company + party combos for whichever tabs exist."""
+        """Idempotent: refresh company + party + bank combos for whichever tabs exist."""
         db = database.current()
         companies = db.fetchall("SELECT company_id, short_code FROM companies WHERE is_active=1")
         parties   = db.fetchall("SELECT party_id, party_name FROM parties ORDER BY party_name")
+        banks     = db.fetchall("SELECT account_name FROM bank_accounts WHERE is_active=1 ORDER BY account_name")
         for attr in ("s_company", "r_company"):
             cb = getattr(self, attr, None)
             if cb is None: continue
@@ -156,6 +157,15 @@ class SalesReceiptsPage(QtWidgets.QWidget):
             cb.clear()
             for r in parties:
                 cb.addItem(r["party_name"], r["party_id"])
+        rb = getattr(self, "r_bank", None)
+        if rb is not None:
+            rb.clear()
+            for r in banks:
+                rb.addItem(r["account_name"])
+            # Always allow these generic modes too
+            for extra in ("CASH", "CHEQUE", "NEFT/UPI", "RTGS"):
+                if rb.findText(extra) < 0:
+                    rb.addItem(extra)
 
     def _save_sale(self):
         from .. import session
@@ -233,7 +243,7 @@ class SalesReceiptsPage(QtWidgets.QWidget):
         self.r_company = QtWidgets.QComboBox()
         self.r_vch_no = QtWidgets.QLineEdit()
         self.r_party = QtWidgets.QComboBox(); self.r_party.setEditable(True)
-        self.r_bank = QtWidgets.QComboBox(); self.r_bank.addItems(["HDFC BANK LTD","CASH","PARTY RTGS","CHEQUE","NEFT/UPI"])
+        self.r_bank = QtWidgets.QComboBox(); self.r_bank.setEditable(True)
         self.r_amount = QtWidgets.QDoubleSpinBox(); self.r_amount.setRange(0, 1e12); self.r_amount.setDecimals(2); self.r_amount.setGroupSeparatorShown(True)
         self.r_disc = DiscountWidget()
         top.addRow("Date",     self.r_date)
