@@ -7,6 +7,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 
 from .. import database, security, session, usb_watch, backup_scheduler, backup as _backup
 from .dashboard import DashboardPage
+from .at_a_glance import AtAGlancePage
 from .cashbook import CashBookPage
 from .sales_receipts import SalesReceiptsPage
 from .journal import JournalPage
@@ -22,7 +23,8 @@ from .toast import ToastStack
 # Sidebar nav structure: (section-caption, [(icon, label, page_index)])
 NAV_SECTIONS = [
     ("MAIN", [
-        ("📊", "At a Glance",    0),
+        ("⚡", "At a Glance",    8),
+        ("📊", "Dashboard",      0),
     ]),
     ("DAY-TO-DAY ENTRIES", [
         ("💰", "Cash Book",       1),
@@ -281,13 +283,13 @@ class MainWindow(QtWidgets.QMainWindow):
         self.reports   = ReportsPage(self)
         self.masters   = MastersPage(self)
         self.vouchers  = VouchersBrowserPage(self)
+        self.at_a_glance = AtAGlancePage(self)
         # Order must match NAV_SECTIONS page-index values:
         # 0=Dashboard 1=Cash 2=Sales 3=Journal 4=Ledger 5=Debtors
-        # 6=Reports 7=Masters 8=(retired slot) 9=Vouchers
-        _placeholder = QtWidgets.QWidget()
+        # 6=Reports 7=Masters 8=AtAGlance 9=Vouchers
         for p in (self.dashboard, self.cashbook, self.sales, self.journal,
                   self.ledger, self.debtors, self.reports, self.masters,
-                  _placeholder, self.vouchers):
+                  self.at_a_glance, self.vouchers):
             self.stack.addWidget(p)
 
         central = QtWidgets.QWidget(); central.setObjectName("centralHost")
@@ -295,9 +297,9 @@ class MainWindow(QtWidgets.QMainWindow):
         h.addWidget(self.sidebar_host); h.addWidget(self.stack, 1)
         self.setCentralWidget(central)
 
-        # Now that self.stack exists, select the Dashboard entry safely.
+        # Open on At a Glance so the user lands on the daily Cash Sheet.
         for row, idx in self._nav_map.items():
-            if idx == 0:
+            if idx == 8:
                 self.sidebar.setCurrentRow(row); break
 
     # ---------- Filter plumbing ----------

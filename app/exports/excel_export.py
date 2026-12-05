@@ -280,9 +280,10 @@ def _cash_sheet_data(iso_date: str) -> dict:
     receipt_groups: dict[tuple[str, str], list] = {}
     payment_sections: dict[str, list] = {}
     for r in rows:
-        party = r["party_name"] or ""
-        if r["narration"]:
-            party = f"{party} — {r['narration']}" if party else r["narration"]
+        # Reference cash sheet shows just the party / head name — no narration
+        # suffix. Fall back to narration only when the party isn't set (cash
+        # expense headers like "Petrol" are stored without a party row).
+        party = r["party_name"] or r["narration"] or ""
         amt = float(r["gross_amount"] or 0)
         is_in = r["voucher_type"] in ("CASH_IN", "RECEIPT")
         if is_in:
@@ -301,105 +302,145 @@ def _cash_sheet_data(iso_date: str) -> dict:
 
 
 def export_cash_sheet_xlsx(path: str, iso_date: str) -> None:
-    db = database.current()
+    """Write the firm's Cash Sheet in the exact layout of the reference file
+    at ``/Users/sayakbiswas/Downloads/Cash Sheet as on 05.06.2026.xlsx``.
+
+    Layout mirrored cell-for-cell:
+
+      - A1:B1 merged = "CASH SHEET",  C1 = "Date: dd-mm-yyyy"
+      - A2:B2 merged = "Opening Balance", C2 = opening balance
+      - H2:J2 merged = first payment section header (next to the opening)
+      - A3..E3 = Sl.No. / Party Name / Amount / Bank / Company
+        H3..J3 = Sl.No. / Party Name / Amount
+      - Rows 4+: left side = receipts followed by in-line subtotal rows
+        (Sl.No. keeps incrementing, Party Name holds the group label,
+         Amount holds =SUM(...) of the group's data rows).
+        Right side = each payment section as a merged banner row, then a
+        column-header row, then data rows, then a Total row with =SUM(...).
+      - After the last receipt row, B/C columns carry:
+            Total                         =SUM(C2:C{lastReceiptRow})
+            Total Payments Received       {receipts_total}
+            Total Payments Released       {payments_total}
+            Closing Balance               =C{PR}-C{PL}
+
+    Column widths mirror the reference exactly.
+    """
     data = _cash_sheet_data(iso_date)
-    wb = Workbook(); ws = wb.active; ws.title = "Cash Sheet"
+    wb = Workbook(); ws = wb.active; ws.title = "Sheet1"
+
+    # --- Row 1 — CASH SHEET title + date on C1 ---
     ws["A1"] = "CASH SHEET"; ws["A1"].font = Font(bold=True, size=14)
-    ws["C1"] = f"Date: {iso_to_display(iso_date)}"
+    ws.merge_cells("A1:B1")
+    # Reference stores date as "dd-mm-yyyy", not display locale.
+    dd = iso_date[8:10]; mm = iso_date[5:7]; yyyy = iso_date[0:4]
+    ws["C1"] = f"Date: {dd}-{mm}-{yyyy}"
+    ws["C1"].font = _BOLD
+
+    # --- Row 2 — Opening Balance (A2:B2 merged) + opening amount in C2 ---
     ws["A2"] = "Opening Balance"
-    c = ws.cell(row=2, column=3, value=data["opening"]); c.number_format = _NUM
+    ws.merge_cells("A2:B2")
     ws["A2"].font = _BOLD
+    c = ws.cell(row=2, column=3, value=float(data["opening"])); c.number_format = _NUM
 
-    # Left-side receipts header on row 3
-    for i, h in enumerate(["Sl.No.","Party Name","Amount","Bank","Company"], 1):
-        c = ws.cell(row=3, column=i, value=h); c.font=_BOLD; c.fill=_FILL_HDR; c.border=_BOX
+    # --- Row 3 — column headers (left + right) ---
+    left_headers = ["Sl.No.", "Party Name ", "Amount", "Bank ", "Company"]
+    for i, h in enumerate(left_headers, 1):
+        c = ws.cell(row=3, column=i, value=h); c.font = _BOLD
 
+    right_headers = ["Sl.No.", "Party Name ", "Amount"]
+    for i, h in enumerate(right_headers, 8):
+        c = ws.cell(row=3, column=i, value=h); c.font = _BOLD
+
+    # --- Rows 4+ — receipts, with subtotal rows embedded ---
     r = 4
-    first_amount_row = r
     sl = 0
     for label, items in data["receipt_groups"]:
-        group_start = r
+        group_data_start = r
         for party, amt, bank, comp in items:
             sl += 1
             ws.cell(row=r, column=1, value=sl)
             ws.cell(row=r, column=2, value=party)
-            c = ws.cell(row=r, column=3, value=amt); c.number_format = _NUM
+            c = ws.cell(row=r, column=3, value=float(amt)); c.number_format = _NUM
             ws.cell(row=r, column=4, value=bank)
             ws.cell(row=r, column=5, value=comp)
-            for col in range(1, 6):
-                ws.cell(row=r, column=col).border = _BOX
             r += 1
-        # subtotal row
         sl += 1
         ws.cell(row=r, column=1, value=sl)
-        c = ws.cell(row=r, column=2, value=label); c.font = _BOLD
+        ws.cell(row=r, column=2, value=label).font = _BOLD
         c = ws.cell(row=r, column=3,
-                    value=f"=SUM(C{group_start}:C{r-1})")
+                    value=f"=SUM(C{group_data_start}:C{r-1})")
         c.number_format = _NUM; c.font = _BOLD
-        for col in range(1, 6):
-            ws.cell(row=r, column=col).fill = PatternFill("solid", fgColor="f4f8fb")
-            ws.cell(row=r, column=col).border = _BOX
         r += 1
-    last_amount_row = r - 1
-    # Grand total of all receipts (data+subtotals divided by 2 would be wrong; use data only)
-    # We summed the ENTIRE amount column (including subtotals), so halve it:
-    # Simpler: sum only data rows — recompute by subtracting subtotals. Easiest fix:
-    # Keep track of data-only rows list.
-    # Instead, place a direct Python total:
-    receipts_total = sum(amt for _, items in data["receipt_groups"] for _, amt, *_ in items)
-    r += 1
+    last_receipt_row = r - 1
+
+    # --- Grand Total row (B=Total, C=SUM(C2:C{last})) matching the reference ---
+    r += 1  # skip a row like the reference does
+    total_row = r
     ws.cell(row=r, column=2, value="Total").font = _BOLD
-    c = ws.cell(row=r, column=3, value=receipts_total); c.number_format = _NUM; c.font = _BOLD
-    for col in range(1, 6):
-        ws.cell(row=r, column=col).fill = _FILL_HDR
-        ws.cell(row=r, column=col).border = _BOX
-    r += 2
-
-    payments_total = sum(amt for _, items in data["payment_sections"] for _, amt in items)
-    ws.cell(row=r, column=2, value="Total Payments Received").font = _BOLD
-    c = ws.cell(row=r, column=3, value=receipts_total); c.number_format = _NUM; c.font = _BOLD
-    pay_recv_row = r
-    r += 1
-    ws.cell(row=r, column=2, value="Total Payments Released").font = _BOLD
-    c = ws.cell(row=r, column=3, value=payments_total); c.number_format = _NUM; c.font = _BOLD
-    pay_rel_row = r
-    r += 1
-    ws.cell(row=r, column=2, value="Closing Balance").font = _BOLD
-    c = ws.cell(row=r, column=3, value=f"=C2+C{pay_recv_row}-C{pay_rel_row}")
+    c = ws.cell(row=r, column=3, value=f"=SUM(C2:C{last_receipt_row})")
     c.number_format = _NUM; c.font = _BOLD
-    for rr in (pay_recv_row, pay_rel_row, r):
-        for col in range(1, 6):
-            ws.cell(row=rr, column=col).fill = _FILL_HDR
-            ws.cell(row=rr, column=col).border = _BOX
+    r += 2  # blank row before the summary block
 
-    # Right-side payments — columns H-J (8-10)
+    receipts_total = sum(amt for _, items in data["receipt_groups"]
+                         for _, amt, *_ in items)
+    payments_total = sum(amt for _, items in data["payment_sections"]
+                         for _, amt in items)
+
+    ws.cell(row=r, column=2, value="Total Payments Received").font = _BOLD
+    c = ws.cell(row=r, column=3, value=float(receipts_total)); c.number_format = _NUM; c.font = _BOLD
+    pay_recv_row = r; r += 1
+    ws.cell(row=r, column=2, value="Total Payments Released").font = _BOLD
+    c = ws.cell(row=r, column=3, value=float(payments_total)); c.number_format = _NUM; c.font = _BOLD
+    pay_rel_row = r; r += 1
+    ws.cell(row=r, column=2, value="Closing Balance").font = _BOLD
+    c = ws.cell(row=r, column=3, value=f"=C{pay_recv_row}-C{pay_rel_row}")
+    c.number_format = _NUM; c.font = _BOLD
+
+    # --- Right side payment sections (H:J) ---
+    # First section banner sits on row 2 (next to Opening Balance),
+    # subsequent sections flow downward with a blank-row gap.
     rr = 2
-    for section, items in data["payment_sections"]:
-        c = ws.cell(row=rr, column=8, value=section); c.font = _BOLD; c.fill = _FILL_HDR
-        for col in (8, 9, 10):
-            ws.cell(row=rr, column=col).border = _BOX
-        rr += 1
-        for i, h in enumerate(["Sl.No.","Party Name","Amount"], 8):
-            cc = ws.cell(row=rr, column=i, value=h); cc.font=_BOLD; cc.fill=_FILL_HDR; cc.border=_BOX
-        rr += 1
-        sec_start = rr
+    sections = list(data["payment_sections"])
+    for idx, (section, items) in enumerate(sections):
+        # Merged banner row
+        ws.cell(row=rr, column=8, value=section).font = _BOLD
+        ws.merge_cells(start_row=rr, start_column=8, end_row=rr, end_column=10)
+        if idx == 0:
+            rr += 1  # no column headers for first section when adjacent to row 3
+        else:
+            rr += 1
+            # Column header row for later sections (reference does this)
+            for i, h in enumerate(right_headers, 8):
+                c = ws.cell(row=rr, column=i, value=h); c.font = _BOLD
+            rr += 1
+
+        if idx == 0:
+            # The reference's first section writes its own Sl.No/Party/Amount
+            # header row on the global row 3 (shared with the left side), so
+            # section-1 data starts straight away at row 4.
+            if rr < 4:
+                rr = 4
+        sec_data_start = rr
         for i, (party, amt) in enumerate(items, 1):
             ws.cell(row=rr, column=8, value=i)
             ws.cell(row=rr, column=9, value=party)
-            c = ws.cell(row=rr, column=10, value=amt); c.number_format = _NUM
-            for col in (8, 9, 10):
-                ws.cell(row=rr, column=col).border = _BOX
+            c = ws.cell(row=rr, column=10, value=float(amt)); c.number_format = _NUM
             rr += 1
+        # Total line
         ws.cell(row=rr, column=9, value="Total").font = _BOLD
-        c = ws.cell(row=rr, column=10, value=f"=SUM(J{sec_start}:J{rr-1})")
+        c = ws.cell(row=rr, column=10,
+                    value=f"=SUM(J{sec_data_start}:J{rr-1})")
         c.number_format = _NUM; c.font = _BOLD
-        for col in (8, 9, 10):
-            ws.cell(row=rr, column=col).fill = PatternFill("solid", fgColor="f4f8fb")
-            ws.cell(row=rr, column=col).border = _BOX
-        rr += 2
+        rr += 2  # blank row between sections
 
-    _autofit(ws, [8, 42, 16, 10, 10, 4, 4, 8, 42, 16, 4])
-    ws.freeze_panes = "A4"
+    # --- Column widths — mirror the reference exactly ---
+    widths = {
+        "A": 6.32, "B": 45.87, "C": 16.14, "D": 8.20, "E": 9.14,
+        "F": 2.82, "G": 6.32, "H": 6.19, "I": 41.16, "J": 12.11,
+    }
+    for L, w in widths.items():
+        ws.column_dimensions[L].width = w
+
     wb.save(path)
 
 

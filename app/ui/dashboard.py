@@ -270,7 +270,7 @@ class DashboardPage(QtWidgets.QWidget):
         self._title_lbl = QtWidgets.QLabel()
         def _apply_title():
             self._title_lbl.setText(
-                f"<div style='font-size:20pt;font-weight:700;color:{TOKENS['text']}'>At a Glance — Today</div>"
+                f"<div style='font-size:20pt;font-weight:700;color:{TOKENS['text']}'>Dashboard &amp; Cash Flow</div>"
                 f"<div style='color:{TOKENS['text_muted']};margin-top:2px'>"
                 "Real-time money in · money out · party-wise receivables across all companies</div>")
         _apply_title()
@@ -295,10 +295,8 @@ class DashboardPage(QtWidgets.QWidget):
         self.btn_purchase.clicked.connect(lambda: self._open_entry("PURCHASE"))
         self.btn_party.clicked.connect(self._open_add_party)
 
-        # Cash Sheet — identical to the reference XLSX, with an Export button
-        # that writes the same .xlsx straight from this view.
-        self.cash_sheet = CashSheetBlock()
-        root.addWidget(self.cash_sheet)
+        # (The daily Cash Sheet lives on its own 'At a Glance' page so the
+        # dashboard can stay focused on KPIs and trends.)
 
         # Period + range strip + export
         period_bar = QtWidgets.QHBoxLayout(); period_bar.setSpacing(10)
@@ -491,8 +489,6 @@ class DashboardPage(QtWidgets.QWidget):
         comp = f.get("company_id")
         fd, td = f["from_date"], f["to_date"]
         self.range_lbl.setText(f"·  {iso_to_display(fd)}  to  {iso_to_display(td)}")
-        # Snap Cash Sheet to the global "to" date and re-query
-        self.cash_sheet.set_date(QtCore.QDate.fromString(td, "yyyy-MM-dd"))
 
         params = {"cid": comp, "fd": fd, "td": td}
         cf = "" if comp is None else "AND v.company_id = :cid "
