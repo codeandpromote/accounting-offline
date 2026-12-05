@@ -107,8 +107,21 @@ class MainWindow(QtWidgets.QMainWindow):
         spacer = QtWidgets.QWidget(); spacer.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Preferred)
         bar.addWidget(spacer)
 
+        new_btn = QtWidgets.QPushButton("＋  New Entry"); new_btn.setProperty("primary", True)
+        new_btn.setShortcut("Ctrl+N")
+        new_btn.clicked.connect(self._open_new_entry)
+        bar.addWidget(new_btn)
+
         lock_btn = QtWidgets.QPushButton("🔒  Lock"); lock_btn.clicked.connect(self._lock_now)
         bar.addWidget(lock_btn)
+
+    def _open_new_entry(self):
+        from .new_entry_dialog import NewEntryDialog
+        dlg = NewEntryDialog(self, initial_type="MONEY_IN",
+                             preselected_company=self.company_combo.currentData())
+        if dlg.exec() == QtWidgets.QDialog.Accepted:
+            self.toasts.show("Entry saved", "success")
+            self._on_filters_changed()
 
     def _period_changed(self, idx):
         today = QtCore.QDate.currentDate()
