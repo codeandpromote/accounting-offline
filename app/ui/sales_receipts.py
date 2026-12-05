@@ -348,6 +348,34 @@ class SalesReceiptsPage(QtWidgets.QWidget):
             QtWidgets.QMessageBox.warning(self, "Party", "Pick or add a party first."); return
         comp_id = self.r_company.currentData()
         iso = self.r_date.date().toString("yyyy-MM-dd")
+
+        # Over-allocation guard: sum of all allocations must not exceed
+        # (cash received + discount allowed), and no single allocation can
+        # exceed its bill's pending amount.
+        total_cash = 0.0; total_disc = 0.0
+        for i in range(self.alloc.rowCount()):
+            try: ac = float(self.alloc.item(i, 5).text().replace(",", "") or 0)
+            except ValueError: ac = 0.0
+            try: ad = float(self.alloc.item(i, 6).text().replace(",", "") or 0)
+            except ValueError: ad = 0.0
+            pend = float(self.alloc.item(i, 0).data(QtCore.Qt.UserRole+1) or 0)
+            if ac < 0 or ad < 0:
+                QtWidgets.QMessageBox.warning(self, "Allocation",
+                    f"Row {i+1}: allocations must be non-negative."); return
+            if ac + ad > pend + 0.005:
+                QtWidgets.QMessageBox.warning(self, "Allocation",
+                    f"Row {i+1}: allocation ({fmt_amt(ac+ad)}) exceeds the bill's "
+                    f"pending amount ({fmt_amt(pend)})."); return
+            total_cash += ac; total_disc += ad
+        if total_cash > amt + 0.005:
+            QtWidgets.QMessageBox.warning(self, "Allocation",
+                f"Total cash allocated ({fmt_amt(total_cash)}) exceeds the "
+                f"receipt amount ({fmt_amt(amt)})."); return
+        if total_disc > damt + 0.005:
+            QtWidgets.QMessageBox.warning(self, "Allocation",
+                f"Total discount allocated ({fmt_amt(total_disc)}) exceeds the "
+                f"discount entered ({fmt_amt(damt)})."); return
+
         with db.tx():
             cur = db.execute(
                 "INSERT INTO vouchers(company_id,voucher_date,voucher_type,voucher_no,"

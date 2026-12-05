@@ -154,6 +154,13 @@ class CashBookPage(QtWidgets.QWidget):
                     "VALUES(?,?,?,?,?,?,?,?,?,?)",
                     (vid, comp_id, iso, party_id, to_by, particulars, vch_label,
                      self.e_ref.text().strip(), debit, credit))
+                # Auto-settle oldest open bills: CASH_IN -> Dr bills (debtor
+                # paying us); CASH_OUT -> Cr bills (us paying creditor). If
+                # the amount exceeds open bills, the leftover simply remains
+                # as a cash movement with no allocation.
+                from .. import allocations
+                allocations.apply_auto_allocation(
+                    vid, party_id, "Dr" if is_in else "Cr", amt, iso)
         db.log(session.user(), "CREATE", "voucher", "", {"type": vtype, "amount": amt})
         if hasattr(self.main, "toasts"):
             self.main.toasts.show(f"Cash entry saved ({vtype.replace('_',' ')}) · {amt:,.2f}", "success")

@@ -32,7 +32,7 @@ TX_TYPES = [
      "Money Out reduces your Daily Cash Flow and reduces the selected party's Payable balance."),
     ("SALE",      "Sale",       "SALES",    "SALES",           TOKENS["primary"],
      "Sale records a credit sale and increases the selected party's Receivable balance."),
-    ("PURCHASE",  "Purchase",   "PAYMENT",  "PURCHASE",        TOKENS["warning"],
+    ("PURCHASE",  "Purchase",   "PURCHASE", "PURCHASE",        TOKENS["warning"],
      "Purchase records a credit purchase and increases the selected party's Payable balance."),
 ]
 
@@ -318,6 +318,31 @@ class NewEntryDialog(QtWidgets.QDialog):
                     "party_id,to_by,particulars,vch_type_label,vch_no,debit,credit) "
                     "VALUES(?,?,?,?,'To','IGST SALES','Sales',?,?,0)",
                     (vid, comp_id, iso, party_id, self.ref.text().strip(), amt))
+            elif code == "PURCHASE" and party_id is not None:
+                due = self.date.date().addDays(30).toString("yyyy-MM-dd")
+                db.execute(
+                    "INSERT INTO pending_bills(company_id,party_id,bill_date,ref_no,"
+                    "opening_amount,pending_amount,dr_cr,due_date,status) "
+                    "VALUES(?,?,?,?,?,?, 'Cr', ?, 'OPEN')",
+                    (comp_id, party_id, iso, self.ref.text().strip(), amt, amt, due))
+                db.execute(
+                    "INSERT INTO voucher_ledger_lines(voucher_id,company_id,entry_date,"
+                    "party_id,to_by,particulars,vch_type_label,vch_no,debit,credit) "
+                    "VALUES(?,?,?,?,'By','Purchase','Purchase',?,0,?)",
+                    (vid, comp_id, iso, party_id, self.ref.text().strip(), amt))
+            elif code in ("MONEY_IN", "MONEY_OUT") and party_id is not None:
+                is_in = code == "MONEY_IN"
+                to_by, debit, credit = ("To", amt, 0) if is_in else ("By", 0, amt)
+                label = "Money In" if is_in else "Money Out"
+                db.execute(
+                    "INSERT INTO voucher_ledger_lines(voucher_id,company_id,entry_date,"
+                    "party_id,to_by,particulars,vch_type_label,vch_no,debit,credit) "
+                    "VALUES(?,?,?,?,?,?,?,?,?,?)",
+                    (vid, comp_id, iso, party_id, to_by, section, label,
+                     self.ref.text().strip(), debit, credit))
+                from .. import allocations
+                allocations.apply_auto_allocation(
+                    vid, party_id, "Dr" if is_in else "Cr", amt, iso)
             db.log("ADMIN", "CREATE", "voucher", str(vid),
                    {"type": vtype, "amount": amt, "via": "NewEntryDialog"})
         self.accept()

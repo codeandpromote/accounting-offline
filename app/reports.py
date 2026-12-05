@@ -72,14 +72,48 @@ def trial_balance(cid: Optional[int], fd: str, td: str) -> list[tuple]:
     exp = _expenses_total(cid, fd, td)
     if exp: rows.append(("Expenses (Cash)", exp, 0))
 
-    # Totals
+    # Real Opening Capital: book equity is whatever the firm put in to
+    # start the year — opening cash + opening bank balances + opening Dr
+    # party balances - opening Cr party balances.
+    opening_cash = db.fetchone(
+        f"SELECT COALESCE(SUM(opening_cash),0) AS v FROM companies WHERE 1=1 {co_f}",
+        co_p)["v"]
+    opening_bank = db.fetchone(
+        f"SELECT COALESCE(SUM(opening_balance),0) AS v FROM bank_accounts "
+        f"WHERE is_active=1 {co_f}", co_p)["v"]
+    opening_dr = db.fetchone(
+        f"SELECT COALESCE(SUM(amount),0) AS v FROM party_opening_balances "
+        f"WHERE dr_cr='Dr' AND as_on_date<=? {co_f}",
+        (td,) + co_p)["v"]
+    opening_cr = db.fetchone(
+        f"SELECT COALESCE(SUM(amount),0) AS v FROM party_opening_balances "
+        f"WHERE dr_cr='Cr' AND as_on_date<=? {co_f}",
+        (td,) + co_p)["v"]
+    opening_capital = (opening_cash + opening_bank
+                       + opening_dr - opening_cr)
+    if abs(opening_capital) > 0.005:
+        rows.append(("Opening Capital",
+                     0 if opening_capital >= 0 else -opening_capital,
+                     opening_capital if opening_capital >= 0 else 0))
+
+    # Net profit flows into equity on the credit side.
+    net = sales - exp - _discount_allowed(cid, fd, td)
+    if abs(net) > 0.005:
+        if net > 0:
+            rows.append(("Net Profit (this period)", 0, net))
+        else:
+            rows.append(("Net Loss (this period)", -net, 0))
+
+    # Totals — if TB still doesn't balance, surface the gap plainly so the
+    # user knows something is off instead of hiding it behind a plug.
     t_d = sum(r[1] for r in rows)
     t_c = sum(r[2] for r in rows)
     diff = t_d - t_c
     if abs(diff) > 0.005:
-        # Plug: treat as opening capital / reserves so the TB balances
-        if diff > 0: rows.append(("Opening Capital (plug)", 0, diff))
-        else:        rows.append(("Opening Capital (plug)", -diff, 0))
+        if diff > 0:
+            rows.append(("⚠ Unexplained difference (check)", 0, diff))
+        else:
+            rows.append(("⚠ Unexplained difference (check)", -diff, 0))
     t_d = sum(r[1] for r in rows); t_c = sum(r[2] for r in rows)
     rows.append(("Grand Total", t_d, t_c))
     return rows
@@ -127,11 +161,32 @@ def balance_sheet(cid: Optional[int], fd: str, td: str) -> list[tuple]:
         f"WHERE dr_cr='Cr' AND status<>'SETTLED' AND bill_date<=? {co_f}",
         (td,) + co_p)["v"]
     _, gst_out = _sales_totals(cid, fd, td)
+
+    # Real Opening Capital + Net Profit (not a plug).
+    opening_cash = db.fetchone(
+        f"SELECT COALESCE(SUM(opening_cash),0) AS v FROM companies WHERE 1=1 {co_f}",
+        co_p)["v"]
+    opening_bank = db.fetchone(
+        f"SELECT COALESCE(SUM(opening_balance),0) AS v FROM bank_accounts "
+        f"WHERE is_active=1 {co_f}", co_p)["v"]
+    opening_dr = db.fetchone(
+        f"SELECT COALESCE(SUM(amount),0) AS v FROM party_opening_balances "
+        f"WHERE dr_cr='Dr' AND as_on_date<=? {co_f}", (td,) + co_p)["v"]
+    opening_cr = db.fetchone(
+        f"SELECT COALESCE(SUM(amount),0) AS v FROM party_opening_balances "
+        f"WHERE dr_cr='Cr' AND as_on_date<=? {co_f}", (td,) + co_p)["v"]
+    opening_capital = opening_cash + opening_bank + opening_dr - opening_cr
+
+    sales_total, _ = _sales_totals(cid, fd, td)
+    exp = _expenses_total(cid, fd, td)
+    discount_allowed = _discount_allowed(cid, fd, td)
+    net_profit = sales_total - exp - discount_allowed
+
     total_assets = cash + banks + debtors
     total_ext_liab = creditors + gst_out
-
-    # Equity plug so BS balances: Equity = Assets - External liabilities
-    equity = total_assets - total_ext_liab
+    total_equity = opening_capital + net_profit
+    total_le = total_ext_liab + total_equity
+    diff = total_assets - total_le
 
     rows: list[tuple] = []
     rows.append(("ASSETS", None))
@@ -142,8 +197,12 @@ def balance_sheet(cid: Optional[int], fd: str, td: str) -> list[tuple]:
     rows.append(("LIABILITIES & EQUITY", None))
     rows.append(("  Sundry Creditors", creditors))
     rows.append(("  GST Output payable", gst_out))
-    rows.append(("  Owner's Capital & Retained earnings (plug)", equity))
-    rows.append(("Total Liabilities & Equity", total_ext_liab + equity))
+    rows.append(("  Opening Capital",   opening_capital))
+    rows.append(("  Net Profit (this period)", net_profit))
+    if abs(diff) > 0.005:
+        rows.append(("  ⚠ Unexplained difference (check)", diff))
+        total_le += diff
+    rows.append(("Total Liabilities & Equity", total_le))
     return rows
 
 
