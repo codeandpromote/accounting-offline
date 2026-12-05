@@ -12,7 +12,7 @@ from .. import database
 from ..exports.excel_export import export_pending_bills_xlsx
 from ..exports.pdf_export import export_pending_bills_pdf
 from .common import fmt_amt, iso_to_display, overdue_days
-from .theme import TOKENS, soft
+from .theme import TOKENS, soft, BUS as THEME_BUS
 
 
 _AGING_BUCKETS = [
@@ -141,6 +141,10 @@ class DebtorsPage(QtWidgets.QWidget):
 
         self._update_header()
         QtCore.QTimer.singleShot(0, self._reload)
+        # Re-run the reload on theme switch so subtotal rows re-paint with
+        # the new bg_subtle / text colors instead of staying the old theme's
+        # hardcoded hex values.
+        THEME_BUS.changed.connect(self._reload)
 
     # --------------- view switching ---------------
     def _set_view(self, view: str):
@@ -172,7 +176,9 @@ class DebtorsPage(QtWidgets.QWidget):
 
     def _subtotal_item(self, text: str) -> QtWidgets.QTableWidgetItem:
         it = QtWidgets.QTableWidgetItem(text)
+        # Read tokens fresh so subtotal rows re-paint correctly in both themes.
         it.setBackground(QtGui.QColor(TOKENS["bg_subtle"]))
+        it.setForeground(QtGui.QColor(TOKENS["text"]))
         it.setFont(QtGui.QFont(TOKENS["font_family"].split(",")[0].strip(), 9, QtGui.QFont.Bold))
         return it
 
@@ -185,6 +191,7 @@ class DebtorsPage(QtWidgets.QWidget):
             it.setTextAlignment(QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
         if subtotal:
             it.setBackground(QtGui.QColor(TOKENS["bg_subtle"]))
+            it.setForeground(QtGui.QColor(TOKENS["text"]))
             it.setFont(QtGui.QFont(TOKENS["font_family"].split(",")[0].strip(), 9, QtGui.QFont.Bold))
         return it
 
