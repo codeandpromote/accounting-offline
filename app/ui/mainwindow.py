@@ -15,14 +15,14 @@ from .debtors import DebtorsPage
 from .reports import ReportsPage
 from .masters import MastersPage
 from .vouchers_browser import VouchersBrowserPage
-from .theme import TOKENS
+from .theme import TOKENS, BUS as THEME_BUS, soft
 from .toast import ToastStack
 
 
 # Sidebar nav structure: (section-caption, [(icon, label, page_index)])
 NAV_SECTIONS = [
     ("MAIN", [
-        ("📊", "Dashboard",      0),
+        ("📊", "At a Glance",    0),
     ]),
     ("DAY-TO-DAY ENTRIES", [
         ("💰", "Cash Book",       1),
@@ -138,14 +138,19 @@ class MainWindow(QtWidgets.QMainWindow):
         self.user_btn.clicked.connect(self._switch_user)
         bar.addWidget(self.user_btn)
 
-        # Prominent red Lock button, pinned top-right.
+        # Prominent red Lock button, pinned top-right. (Theme-agnostic red;
+        # the border tracks the current theme's danger token so it reads well
+        # against both backdrops.)
         lock_btn = QtWidgets.QPushButton("🔒  Lock Now")
         lock_btn.setToolTip("Lock the session immediately (Ctrl+L)")
         lock_btn.setShortcut("Ctrl+L")
-        lock_btn.setStyleSheet(
-            "QPushButton { background: #dc2626; color: #ffffff; font-weight: 700; "
-            "              padding: 6px 16px; border: 1px solid #b91c1c; border-radius: 6px; }"
-            "QPushButton:hover { background: #b91c1c; }")
+        def _apply_lock():
+            lock_btn.setStyleSheet(
+                f"QPushButton {{ background: {TOKENS['danger']}; color: #ffffff; font-weight: 700; "
+                f"               padding: 6px 16px; border: 1px solid {TOKENS['danger']}; border-radius: 6px; }}"
+                f"QPushButton:hover {{ background: {soft(TOKENS['danger'], 0.85)}; }}")
+        _apply_lock()
+        THEME_BUS.changed.connect(_apply_lock)
         lock_btn.clicked.connect(self._lock_now)
         bar.addWidget(lock_btn)
 
@@ -171,8 +176,7 @@ class MainWindow(QtWidgets.QMainWindow):
         theme.set_mode(new_mode)
         ui_state.set_theme(new_mode)
         self._refresh_theme_btn()
-        self.toasts.show(f"{new_mode.title()} theme — restart for inline-styled widgets to catch up",
-                         "info", ms=3000)
+        self.toasts.show(f"{new_mode.title()} theme applied", "success", ms=1600)
 
     def _open_new_entry(self):
         from .new_entry_dialog import NewEntryDialog
@@ -211,7 +215,9 @@ class MainWindow(QtWidgets.QMainWindow):
     def _build_sidebar(self):
         self.sidebar_host = QtWidgets.QFrame()
         self.sidebar_host.setFixedWidth(240)
-        self.sidebar_host.setStyleSheet(f"QFrame {{ background: {TOKENS['sidebar_bg']}; }}")
+        def _apply_sb():
+            self.sidebar_host.setStyleSheet(f"QFrame {{ background: {TOKENS['sidebar_bg']}; }}")
+        _apply_sb(); THEME_BUS.changed.connect(_apply_sb)
         v = QtWidgets.QVBoxLayout(self.sidebar_host); v.setContentsMargins(0, 8, 0, 8); v.setSpacing(0)
 
         brand = QtWidgets.QLabel("  📒  Portable Accounts"); brand.setObjectName("sidebarBrand")
@@ -244,7 +250,11 @@ class MainWindow(QtWidgets.QMainWindow):
         self._nav_map = dict(page_idx_map)
         self.sidebar.currentRowChanged.connect(self._on_nav)
 
-        foot = QtWidgets.QLabel(f"  v1.0  ·  bound to USB"); foot.setStyleSheet(f"color: {TOKENS['sidebar_label']}; padding: 10px 20px; font-size: 8pt;")
+        foot = QtWidgets.QLabel("  v1.0  ·  bound to USB")
+        def _apply_foot():
+            foot.setStyleSheet(f"color: {TOKENS['sidebar_label']}; "
+                               f"background: {TOKENS['sidebar_bg']}; padding: 10px 20px; font-size: 8pt;")
+        _apply_foot(); THEME_BUS.changed.connect(_apply_foot)
         v.addWidget(foot)
         # Note: default row is selected in _build_pages(), AFTER self.stack
         # exists — otherwise the sidebar's selection signal fires before the

@@ -43,6 +43,11 @@ class _TableAdmin(QtWidgets.QWidget):
         search_row.addWidget(self.row_count_lbl)
         layout.addLayout(search_row)
 
+        # Split table (top) and the edit form (bottom) so the form never
+        # gets squeezed when there are many fields. QSplitter lets the user
+        # drag to allocate space, and both halves scroll independently.
+        splitter = QtWidgets.QSplitter(QtCore.Qt.Vertical)
+
         self.tbl = QtWidgets.QTableWidget(0, len(columns))
         self.tbl.setHorizontalHeaderLabels([c[1] for c in columns])
         self.tbl.horizontalHeader().setStretchLastSection(True)
@@ -50,13 +55,25 @@ class _TableAdmin(QtWidgets.QWidget):
         self.tbl.setSortingEnabled(True)
         self.tbl.setAlternatingRowColors(True)
         self.tbl.cellClicked.connect(self._on_select)
-        layout.addWidget(self.tbl, 2)
+        self.tbl.setMinimumHeight(180)
+        splitter.addWidget(self.tbl)
 
         self.form_box = QtWidgets.QGroupBox("Add / Edit")
         self.form_layout = QtWidgets.QFormLayout(self.form_box)
+        self.form_layout.setFieldGrowthPolicy(QtWidgets.QFormLayout.ExpandingFieldsGrow)
+        self.form_layout.setLabelAlignment(QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
         self.widgets = {}
         self.form_builder(self.form_layout, self.widgets)
-        layout.addWidget(self.form_box, 1)
+        form_scroll = QtWidgets.QScrollArea()
+        form_scroll.setWidgetResizable(True)
+        form_scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
+        form_scroll.setWidget(self.form_box)
+        form_scroll.setMinimumHeight(240)
+        splitter.addWidget(form_scroll)
+        splitter.setStretchFactor(0, 2)
+        splitter.setStretchFactor(1, 3)
+        splitter.setSizes([280, 360])
+        layout.addWidget(splitter, 1)
 
         btns = QtWidgets.QHBoxLayout()
         self.btn_new = QtWidgets.QPushButton("New / Clear"); self.btn_new.clicked.connect(self._clear)
@@ -379,7 +396,20 @@ class MastersPage(QtWidgets.QWidget):
 
     # ---- security / backup ----
     def _security_tab(self):
-        w = QtWidgets.QWidget(); v = QtWidgets.QVBoxLayout(w)
+        # Wrap the Security form in a centered, scrollable, width-capped
+        # container so the page doesn't stretch the groupboxes edge-to-edge
+        # on a full-screen window (illegible > 1600 px wide otherwise).
+        outer = QtWidgets.QWidget()
+        outer_v = QtWidgets.QVBoxLayout(outer); outer_v.setContentsMargins(0,0,0,0)
+        scroll = QtWidgets.QScrollArea(); scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
+        outer_v.addWidget(scroll)
+        host = QtWidgets.QWidget(); scroll.setWidget(host)
+        hh = QtWidgets.QHBoxLayout(host); hh.setContentsMargins(0,0,0,0)
+        hh.addStretch(1)
+        w = QtWidgets.QWidget(); w.setMaximumWidth(1100); w.setMinimumWidth(640)
+        hh.addWidget(w, 0); hh.addStretch(1)
+        v = QtWidgets.QVBoxLayout(w); v.setContentsMargins(24, 20, 24, 20); v.setSpacing(14)
         cfg = security.read_config()
         info = QtWidgets.QLabel(
             f"<b>USB binding:</b> <code>{cfg.get('volume_serial','?')}</code><br>"
@@ -469,7 +499,7 @@ class MastersPage(QtWidgets.QWidget):
         v.addWidget(box4)
 
         v.addStretch(1)
-        return w
+        return outer
 
     def _auto_backup(self, tag: str) -> str | None:
         """Snapshot the current SQLCipher DB before destructive ops. Writes a

@@ -14,7 +14,7 @@ from PySide6.QtCharts import (QChart, QChartView, QLineSeries,
 
 from .. import database
 from .common import fmt_amt, iso_to_display, overdue_days
-from .theme import TOKENS, CHART_PALETTE, soft
+from .theme import TOKENS, CHART_PALETTE, soft, BUS as THEME_BUS
 from .new_entry_dialog import NewEntryDialog
 
 
@@ -24,18 +24,26 @@ class KpiCard(QtWidgets.QFrame):
         super().__init__()
         self.setProperty("card", True)
         self.setMinimumHeight(110)
-        self.setStyleSheet(
-            f"QFrame {{ background: {TOKENS['bg_elev']}; "
-            f"  border: 1px solid {TOKENS['border']}; border-radius: 14px; }}"
-            f"QLabel#kTitle {{ color: {TOKENS['text_muted']}; font-size: 10pt; font-weight: 600; }}"
-            f"QLabel#kValue {{ color: {color}; font-size: 22pt; font-weight: 700; }}"
-            f"QLabel#kSub   {{ color: {TOKENS['text_muted']}; font-size: 9pt; }}"
-        )
+        self._color = color
         v = QtWidgets.QVBoxLayout(self); v.setContentsMargins(18, 14, 18, 14); v.setSpacing(3)
         self.title = QtWidgets.QLabel(title); self.title.setObjectName("kTitle")
         self.value = QtWidgets.QLabel("—");   self.value.setObjectName("kValue")
         self.sub   = QtWidgets.QLabel(subtitle); self.sub.setObjectName("kSub")
         v.addWidget(self.title); v.addWidget(self.value); v.addWidget(self.sub)
+        self._apply_theme()
+        THEME_BUS.changed.connect(self._apply_theme)
+
+    def _apply_theme(self):
+        self.setStyleSheet(
+            f"QFrame {{ background: {TOKENS['bg_elev']}; "
+            f"  border: 1px solid {TOKENS['border']}; border-radius: 14px; }}"
+            f"QLabel#kTitle {{ color: {TOKENS['text_muted']}; font-size: 10pt; font-weight: 600; "
+            f"                 background: transparent; }}"
+            f"QLabel#kValue {{ color: {self._color}; font-size: 22pt; font-weight: 700; "
+            f"                 background: transparent; }}"
+            f"QLabel#kSub   {{ color: {TOKENS['text_muted']}; font-size: 9pt; "
+            f"                 background: transparent; }}"
+        )
 
     def set(self, value_html: str, subtitle: str | None = None):
         self.value.setTextFormat(QtCore.Qt.RichText)
@@ -49,12 +57,6 @@ class ChartCard(QtWidgets.QFrame):
     def __init__(self, title: str, subtitle: str = ""):
         super().__init__()
         self.setProperty("card", True)
-        self.setStyleSheet(
-            f"QFrame {{ background: {TOKENS['bg_elev']}; "
-            f"  border: 1px solid {TOKENS['border']}; border-radius: 14px; }}"
-            f"QLabel#cT {{ color: {TOKENS['text']}; font-size: 12pt; font-weight: 700; }}"
-            f"QLabel#cS {{ color: {TOKENS['text_muted']}; font-size: 9pt; }}"
-        )
         v = QtWidgets.QVBoxLayout(self); v.setContentsMargins(18, 14, 18, 14); v.setSpacing(6)
         head = QtWidgets.QVBoxLayout(); head.setSpacing(0)
         self.title = QtWidgets.QLabel(title); self.title.setObjectName("cT")
@@ -65,24 +67,40 @@ class ChartCard(QtWidgets.QFrame):
         self.view.setRenderHint(QtGui.QPainter.Antialiasing)
         self.view.setMinimumHeight(260)
         v.addWidget(self.view, 1)
+        self._apply_theme()
+        THEME_BUS.changed.connect(self._apply_theme)
+
+    def _apply_theme(self):
+        self.setStyleSheet(
+            f"QFrame {{ background: {TOKENS['bg_elev']}; "
+            f"  border: 1px solid {TOKENS['border']}; border-radius: 14px; }}"
+            f"QLabel#cT {{ color: {TOKENS['text']}; font-size: 12pt; font-weight: 700; "
+            f"             background: transparent; }}"
+            f"QLabel#cS {{ color: {TOKENS['text_muted']}; font-size: 9pt; "
+            f"             background: transparent; }}"
+        )
 
 
-def _pill(label: str, color: str, filled: bool = True) -> QtWidgets.QPushButton:
-    """Return a Gemini-style pill button. `filter:` is NOT a valid Qt QSS
-    property, so the hover uses a solid darker colour instead."""
+def _pill(label: str, color_key: str, filled: bool = True) -> QtWidgets.QPushButton:
+    """Return a theme-reactive pill button. `color_key` is a TOKENS key so
+    the accent colour re-reads on theme switch."""
     b = QtWidgets.QPushButton(label); b.setMinimumHeight(40)
-    if filled:
-        b.setStyleSheet(
-            f"QPushButton {{ background: {color}; color: #ffffff; border: 1px solid {color}; "
-            f"  border-radius: 10px; padding: 8px 16px; font-weight: 600; }}"
-            f"QPushButton:hover {{ background: {soft(color, 0.85)}; }}"
-        )
-    else:
-        b.setStyleSheet(
-            f"QPushButton {{ background: {TOKENS['bg_elev']}; color: {color}; "
-            f"  border: 1px solid {color}; border-radius: 10px; padding: 8px 16px; font-weight: 600; }}"
-            f"QPushButton:hover {{ background: {soft(color, 0.1)}; }}"
-        )
+    def apply():
+        color = TOKENS.get(color_key, color_key)
+        if filled:
+            b.setStyleSheet(
+                f"QPushButton {{ background: {color}; color: #ffffff; border: 1px solid {color}; "
+                f"  border-radius: 10px; padding: 8px 16px; font-weight: 600; }}"
+                f"QPushButton:hover {{ background: {soft(color, 0.85)}; }}"
+            )
+        else:
+            b.setStyleSheet(
+                f"QPushButton {{ background: {TOKENS['bg_elev']}; color: {color}; "
+                f"  border: 1px solid {color}; border-radius: 10px; padding: 8px 16px; font-weight: 600; }}"
+                f"QPushButton:hover {{ background: {soft(color, 0.1)}; }}"
+            )
+    apply()
+    THEME_BUS.changed.connect(apply)
     return b
 
 
@@ -97,19 +115,24 @@ class DashboardPage(QtWidgets.QWidget):
         root = QtWidgets.QVBoxLayout(host); root.setContentsMargins(22, 18, 22, 22); root.setSpacing(16)
         page_layout = QtWidgets.QVBoxLayout(self); page_layout.setContentsMargins(0,0,0,0); page_layout.addWidget(scroll)
 
-        # Page title
-        root.addWidget(QtWidgets.QLabel(
-            f"<div style='font-size:20pt;font-weight:700;color:{TOKENS['text']}'>Dashboard &amp; Cash Flow</div>"
-            f"<div style='color:{TOKENS['text_muted']};margin-top:2px'>"
-            "Real-time money in · money out · party-wise receivables across all companies</div>"))
+        # Page title (re-styles on theme change)
+        self._title_lbl = QtWidgets.QLabel()
+        def _apply_title():
+            self._title_lbl.setText(
+                f"<div style='font-size:20pt;font-weight:700;color:{TOKENS['text']}'>At a Glance — Today</div>"
+                f"<div style='color:{TOKENS['text_muted']};margin-top:2px'>"
+                "Real-time money in · money out · party-wise receivables across all companies</div>")
+        _apply_title()
+        THEME_BUS.changed.connect(_apply_title)
+        root.addWidget(self._title_lbl)
 
         # Quick-action pill row (matches Gemini)
         pills = QtWidgets.QHBoxLayout(); pills.setSpacing(10)
-        self.btn_in       = _pill("＋ Money In (Receipt)",    TOKENS["success"], filled=True)
-        self.btn_out      = _pill("－ Money Out (Payment)",    TOKENS["danger"],  filled=True)
-        self.btn_sale     = _pill("＋ Record Sale",            TOKENS["primary"], filled=False)
-        self.btn_purchase = _pill("＋ Record Purchase",        TOKENS["warning"], filled=False)
-        self.btn_party    = _pill("＋ Add Party",              TOKENS["text"],    filled=False)
+        self.btn_in       = _pill("＋ Money In (Receipt)",    "success", filled=True)
+        self.btn_out      = _pill("－ Money Out (Payment)",    "danger",  filled=True)
+        self.btn_sale     = _pill("＋ Record Sale",            "primary", filled=False)
+        self.btn_purchase = _pill("＋ Record Purchase",        "warning", filled=False)
+        self.btn_party    = _pill("＋ Add Party",              "text",    filled=False)
         for b in (self.btn_in, self.btn_out, self.btn_sale, self.btn_purchase, self.btn_party):
             pills.addWidget(b)
         pills.addStretch(1)
@@ -130,7 +153,10 @@ class DashboardPage(QtWidgets.QWidget):
         self.period_combo.setMinimumWidth(150)
         self.period_combo.currentIndexChanged.connect(self._period_changed)
         self.range_lbl = QtWidgets.QLabel()
-        self.range_lbl.setStyleSheet(f"color:{TOKENS['text_muted']};")
+        def _apply_range():
+            self.range_lbl.setStyleSheet(f"color:{TOKENS['text_muted']};")
+        _apply_range()
+        THEME_BUS.changed.connect(_apply_range)
         export_btn = QtWidgets.QPushButton("Export CSV")
         export_btn.clicked.connect(self._export_csv)
         period_bar.addWidget(self.period_combo); period_bar.addWidget(self.range_lbl); period_bar.addStretch(1); period_bar.addWidget(export_btn)
@@ -282,10 +308,16 @@ class DashboardPage(QtWidgets.QWidget):
 
     def _wrap_table(self, title, tbl):
         card = QtWidgets.QFrame(); card.setProperty("card", True)
-        card.setStyleSheet(f"QFrame {{ background: {TOKENS['bg_elev']}; "
-                           f"border: 1px solid {TOKENS['border']}; border-radius: 14px; }}")
+        def _apply():
+            card.setStyleSheet(f"QFrame {{ background: {TOKENS['bg_elev']}; "
+                               f"border: 1px solid {TOKENS['border']}; border-radius: 14px; }}")
+        _apply(); THEME_BUS.changed.connect(_apply)
         v = QtWidgets.QVBoxLayout(card); v.setContentsMargins(18, 14, 18, 14); v.setSpacing(8)
-        v.addWidget(QtWidgets.QLabel(f"<b style='font-size:12pt'>{title}</b>"))
+        title_lbl = QtWidgets.QLabel()
+        def _apply_t():
+            title_lbl.setText(f"<b style='font-size:12pt;color:{TOKENS['text']}'>{title}</b>")
+        _apply_t(); THEME_BUS.changed.connect(_apply_t)
+        v.addWidget(title_lbl)
         v.addWidget(tbl, 1)
         return card
 

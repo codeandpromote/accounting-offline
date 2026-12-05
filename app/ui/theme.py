@@ -5,7 +5,17 @@ Supports Light and Dark modes. `TOKENS` is the live, mutable dict every
 widget reads — `set_mode("light"|"dark")` swaps it in place and reapplies
 the stylesheet to the running QApplication."""
 from __future__ import annotations
-from PySide6 import QtGui, QtWidgets
+from PySide6 import QtCore, QtGui, QtWidgets
+
+
+class _ThemeBus(QtCore.QObject):
+    """Emits `changed` after the stylesheet is re-applied. Widgets that
+    hold inline stylesheets (cards, badges, hard-coded buttons) connect
+    to this to re-read fresh TOKENS values."""
+    changed = QtCore.Signal()
+
+
+BUS = _ThemeBus()
 
 
 # ------------------------------------------------------------------ Light
@@ -260,6 +270,7 @@ def apply(app, mode: str = "light") -> None:
     pal.setColor(QtGui.QPalette.HighlightedText, QtGui.QColor("#ffffff"))
     app.setPalette(pal)
     app.setStyleSheet(build_stylesheet())
+    BUS.changed.emit()
 
 
 def set_mode(mode: str) -> None:
