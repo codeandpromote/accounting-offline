@@ -1,4 +1,5 @@
-"""Main window: sidebar navigation, top filter bar, idle auto-lock."""
+"""Main window: branded dark sidebar with sectioned nav, top toolbar with
+scope/date filters and a global search, toast stack, idle auto-lock."""
 from __future__ import annotations
 from datetime import date, datetime
 from PySide6 import QtCore, QtGui, QtWidgets
@@ -7,19 +8,39 @@ from .. import database, security
 from .dashboard import DashboardPage
 from .cashbook import CashBookPage
 from .sales_receipts import SalesReceiptsPage
+from .journal import JournalPage
 from .ledger import LedgerPage
 from .debtors import DebtorsPage
 from .reports import ReportsPage
 from .masters import MastersPage
-from .journal import JournalPage
+from .theme import TOKENS
+from .toast import ToastStack
+
+
+# Sidebar nav structure: (section-caption, [(icon, label, page_index)])
+NAV_SECTIONS = [
+    ("MAIN", [
+        ("📊", "Dashboard",      0),
+    ]),
+    ("DAY-TO-DAY ENTRIES", [
+        ("💰", "Cash Book",       1),
+        ("🧾", "Sales / Receipts",2),
+        ("📝", "Journal / CN·DN", 3),
+    ]),
+    ("REPORTS & VIEWS", [
+        ("📘", "Ledger",          4),
+        ("📑", "Sundry Debtors",  5),
+        ("📤", "Reports & Exports",6),
+    ]),
+    ("ADMIN", [
+        ("⚙",  "Masters & Settings", 7),
+    ]),
+]
 
 
 class IdleFilter(QtCore.QObject):
-    """Resets idle timer on any input event."""
     def __init__(self, on_activity):
-        super().__init__()
-        self.on_activity = on_activity
-
+        super().__init__(); self.on_activity = on_activity
     def eventFilter(self, obj, ev):
         if ev.type() in (QtCore.QEvent.MouseMove, QtCore.QEvent.KeyPress,
                          QtCore.QEvent.MouseButtonPress, QtCore.QEvent.Wheel):
@@ -31,55 +52,77 @@ class MainWindow(QtWidgets.QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("Portable Accounting")
-        self.resize(1400, 860)
+        self.resize(1480, 900)
 
         self._build_top_bar()
         self._build_sidebar()
         self._build_pages()
+        self.toasts = ToastStack(self)
         self._wire_idle_lock()
 
-        self.statusBar().showMessage("Ready")
+        self.statusBar().showMessage(
+            f"Secure session · USB {security.read_config().get('volume_serial','?')} · "
+            "AES-256 encrypted database")
 
-    # ---------- Top filter bar ----------
+    # ---------- Top toolbar ----------
     def _build_top_bar(self):
         bar = QtWidgets.QToolBar("Filters", self)
         bar.setMovable(False)
         self.addToolBar(bar)
 
-        bar.addWidget(QtWidgets.QLabel(" Scope: "))
-        self.scope_combo = QtWidgets.QComboBox()
-        self.scope_combo.addItems(["Combined (All)", "Single Company", "Multi-Company"])
-        bar.addWidget(self.scope_combo)
+        # Global search (party / voucher)
+        self.search = QtWidgets.QLineEdit()
+        self.search.setPlaceholderText("🔍  Search party or voucher no.…")
+        self.search.setMinimumWidth(280)
+        self.search.setClearButtonEnabled(True)
+        bar.addWidget(self.search)
+        bar.addSeparator()
 
-        self.company_combo = QtWidgets.QComboBox()
+        bar.addWidget(QtWidgets.QLabel(" Scope "))
+        self.company_combo = QtWidgets.QComboBox(); self.company_combo.setMinimumWidth(200)
         self._load_companies()
         bar.addWidget(self.company_combo)
 
-        bar.addSeparator()
-        bar.addWidget(QtWidgets.QLabel(" Period: "))
+        bar.addWidget(QtWidgets.QLabel("  Period "))
         self.period_combo = QtWidgets.QComboBox()
         self.period_combo.addItems([
-            "Today", "Yesterday", "This Week", "This Month",
-            "Current FY (01-Apr-26 to 31-Mar-27)", "As On Date", "Custom",
+            "Today", "This Week", "This Month",
+            "Current FY (01-Apr-26 → 31-Mar-27)", "Custom",
         ])
-        self.period_combo.setCurrentIndex(4)
+        self.period_combo.setCurrentIndex(3)
+        self.period_combo.currentIndexChanged.connect(self._period_changed)
         bar.addWidget(self.period_combo)
 
         self.date_from = QtWidgets.QDateEdit(QtCore.QDate(2026, 4, 1))
         self.date_from.setCalendarPopup(True); self.date_from.setDisplayFormat("dd-MMM-yy")
-        self.date_to = QtWidgets.QDateEdit(QtCore.QDate(2026, 11, 25))
+        self.date_to = QtWidgets.QDateEdit(QtCore.QDate.currentDate())
         self.date_to.setCalendarPopup(True); self.date_to.setDisplayFormat("dd-MMM-yy")
-        bar.addWidget(QtWidgets.QLabel(" From ")); bar.addWidget(self.date_from)
-        bar.addWidget(QtWidgets.QLabel(" To "));   bar.addWidget(self.date_to)
+        bar.addWidget(QtWidgets.QLabel("  From ")); bar.addWidget(self.date_from)
+        bar.addWidget(QtWidgets.QLabel(" To "));    bar.addWidget(self.date_to)
 
-        apply_btn = QtWidgets.QPushButton("Apply")
+        apply_btn = QtWidgets.QPushButton("Apply"); apply_btn.setProperty("primary", True)
         apply_btn.clicked.connect(self._on_filters_changed)
         bar.addWidget(apply_btn)
 
-        bar.addSeparator()
-        lock_btn = QtWidgets.QPushButton("🔒 Lock Now")
-        lock_btn.clicked.connect(self._lock_now)
+        spacer = QtWidgets.QWidget(); spacer.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Preferred)
+        bar.addWidget(spacer)
+
+        lock_btn = QtWidgets.QPushButton("🔒  Lock"); lock_btn.clicked.connect(self._lock_now)
         bar.addWidget(lock_btn)
+
+    def _period_changed(self, idx):
+        today = QtCore.QDate.currentDate()
+        if idx == 0:
+            self.date_from.setDate(today); self.date_to.setDate(today)
+        elif idx == 1:
+            start = today.addDays(-today.dayOfWeek() + 1)
+            self.date_from.setDate(start); self.date_to.setDate(today)
+        elif idx == 2:
+            self.date_from.setDate(QtCore.QDate(today.year(), today.month(), 1))
+            self.date_to.setDate(today)
+        elif idx == 3:
+            self.date_from.setDate(QtCore.QDate(2026, 4, 1))
+            self.date_to.setDate(QtCore.QDate(2027, 3, 31))
 
     def _load_companies(self):
         self.company_combo.clear()
@@ -87,48 +130,82 @@ class MainWindow(QtWidgets.QMainWindow):
         try:
             for r in database.current().fetchall(
                 "SELECT company_id, short_code, legal_name FROM companies "
-                "WHERE is_active=1 ORDER BY company_id"
-            ):
-                self.company_combo.addItem(f"{r['short_code']} — {r['legal_name']}", r["company_id"])
+                "WHERE is_active=1 ORDER BY company_id"):
+                self.company_combo.addItem(f"{r['short_code']}  ·  {r['legal_name']}", r["company_id"])
         except Exception:
             pass
 
     # ---------- Sidebar ----------
     def _build_sidebar(self):
-        self.sidebar = QtWidgets.QListWidget()
-        self.sidebar.setFixedWidth(210)
-        for name, icon in [
-            ("Dashboard", "📊"), ("Cash Book", "💰"), ("Sales / Receipts", "🧾"),
-            ("Journal / CN·DN", "📝"),
-            ("Ledger", "📘"), ("Sundry Debtors", "📑"), ("Reports & Exports", "📤"),
-            ("Masters & Settings", "⚙"),
-        ]:
-            it = QtWidgets.QListWidgetItem(f"  {icon}  {name}")
-            it.setSizeHint(QtCore.QSize(200, 40))
-            self.sidebar.addItem(it)
+        self.sidebar_host = QtWidgets.QFrame()
+        self.sidebar_host.setFixedWidth(240)
+        self.sidebar_host.setStyleSheet(f"QFrame {{ background: {TOKENS['sidebar_bg']}; }}")
+        v = QtWidgets.QVBoxLayout(self.sidebar_host); v.setContentsMargins(0, 8, 0, 8); v.setSpacing(0)
 
+        brand = QtWidgets.QLabel("  📒  Portable Accounts"); brand.setObjectName("sidebarBrand")
+        v.addWidget(brand)
+
+        self.sidebar = QtWidgets.QListWidget(); self.sidebar.setObjectName("sidebar")
+        self.sidebar.setFrameShape(QtWidgets.QFrame.NoFrame)
+        v.addWidget(self.sidebar, 1)
+
+        page_idx_map = []
+        for section, items in NAV_SECTIONS:
+            cap = QtWidgets.QListWidgetItem(section); cap.setFlags(QtCore.Qt.NoItemFlags)
+            cap.setSizeHint(QtCore.QSize(220, 26))
+            font = QtGui.QFont(); font.setPointSize(7); font.setBold(True); font.setLetterSpacing(QtGui.QFont.PercentageSpacing, 140)
+            cap.setFont(font)
+            cap.setForeground(QtGui.QBrush(QtGui.QColor(TOKENS["sidebar_label"])))
+            cap.setText("  " + section)
+            self.sidebar.addItem(cap)
+            for icon, label, idx in items:
+                it = QtWidgets.QListWidgetItem(f"  {icon}   {label}")
+                it.setSizeHint(QtCore.QSize(220, 42))
+                it.setData(QtCore.Qt.UserRole, idx)
+                self.sidebar.addItem(it)
+                page_idx_map.append((self.sidebar.count() - 1, idx))
+
+        self._nav_map = dict(page_idx_map)
+        self.sidebar.currentRowChanged.connect(self._on_nav)
+
+        foot = QtWidgets.QLabel(f"  v1.0  ·  bound to USB"); foot.setStyleSheet(f"color: {TOKENS['sidebar_label']}; padding: 10px 20px; font-size: 8pt;")
+        v.addWidget(foot)
+        # Note: default row is selected in _build_pages(), AFTER self.stack
+        # exists — otherwise the sidebar's selection signal fires before the
+        # QStackedWidget is created.
+
+    def _on_nav(self, row):
+        if not hasattr(self, "stack"):
+            return
+        if row in self._nav_map:
+            self.stack.setCurrentIndex(self._nav_map[row])
+
+    # ---------- Pages ----------
     def _build_pages(self):
         self.stack = QtWidgets.QStackedWidget()
         self.dashboard = DashboardPage(self)
-        self.cashbook = CashBookPage(self)
-        self.sales = SalesReceiptsPage(self)
-        self.journal = JournalPage(self)
-        self.ledger = LedgerPage(self)
-        self.debtors = DebtorsPage(self)
-        self.reports = ReportsPage(self)
-        self.masters = MastersPage(self)
+        self.cashbook  = CashBookPage(self)
+        self.sales     = SalesReceiptsPage(self)
+        self.journal   = JournalPage(self)
+        self.ledger    = LedgerPage(self)
+        self.debtors   = DebtorsPage(self)
+        self.reports   = ReportsPage(self)
+        self.masters   = MastersPage(self)
         for p in (self.dashboard, self.cashbook, self.sales, self.journal,
                   self.ledger, self.debtors, self.reports, self.masters):
             self.stack.addWidget(p)
-        self.sidebar.currentRowChanged.connect(self.stack.setCurrentIndex)
-        self.sidebar.setCurrentRow(0)
 
-        central = QtWidgets.QWidget()
+        central = QtWidgets.QWidget(); central.setObjectName("centralHost")
         h = QtWidgets.QHBoxLayout(central); h.setContentsMargins(0,0,0,0); h.setSpacing(0)
-        h.addWidget(self.sidebar); h.addWidget(self.stack, 1)
+        h.addWidget(self.sidebar_host); h.addWidget(self.stack, 1)
         self.setCentralWidget(central)
 
-    # ---------- Filters propagation ----------
+        # Now that self.stack exists, select the Dashboard entry safely.
+        for row, idx in self._nav_map.items():
+            if idx == 0:
+                self.sidebar.setCurrentRow(row); break
+
+    # ---------- Filter plumbing ----------
     def current_filters(self) -> dict:
         from_q = self.date_from.date().toPython()
         to_q = self.date_to.date().toPython()
@@ -137,7 +214,6 @@ class MainWindow(QtWidgets.QMainWindow):
             "company_id": cid,
             "from_date": from_q.strftime("%Y-%m-%d"),
             "to_date":   to_q.strftime("%Y-%m-%d"),
-            "scope": self.scope_combo.currentText(),
         }
 
     def _on_filters_changed(self):
@@ -145,16 +221,19 @@ class MainWindow(QtWidgets.QMainWindow):
         for p in (self.dashboard, self.cashbook, self.sales, self.journal,
                   self.ledger, self.debtors, self.reports):
             if hasattr(p, "refresh"):
-                p.refresh(f)
-        self.statusBar().showMessage("Filters applied", 2500)
+                try:
+                    p.refresh(f)
+                except Exception as e:
+                    self.toasts.show(f"{p.__class__.__name__} refresh failed: {e}", "error")
+                    continue
+        self.toasts.show("Filters applied", "success", ms=1600)
 
     # ---------- Idle lock ----------
     def _wire_idle_lock(self):
         cfg = security.read_config()
         mins = int(cfg.get("idle_minutes") or 10)
         self._idle_ms = mins * 60 * 1000
-        self._idle_timer = QtCore.QTimer(self)
-        self._idle_timer.setSingleShot(True)
+        self._idle_timer = QtCore.QTimer(self); self._idle_timer.setSingleShot(True)
         self._idle_timer.timeout.connect(self._lock_now)
         self._idle_timer.start(self._idle_ms)
         f = IdleFilter(self._reset_idle)
@@ -167,19 +246,25 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _lock_now(self):
         from .login import LoginDialog
-        # Stop the idle timer so it can't fire a second lock dialog on top of
-        # this one while the user is typing the password.
         if hasattr(self, "_idle_timer"):
             self._idle_timer.stop()
         self.hide()
         dlg = LoginDialog(self)
         if dlg.exec() == QtWidgets.QDialog.Accepted and dlg.result_key:
-            db = database.current()
-            db.close()
-            new_db = database.DB(dlg.result_key.hex())
-            new_db.open()
+            db = database.current(); db.close()
+            new_db = database.DB(dlg.result_key.hex()); new_db.open()
             database.set_current(new_db)
-            self.show()
-            self._reset_idle()
+            self.show(); self._reset_idle()
+            self.toasts.show("Unlocked", "success", ms=1500)
         else:
             QtWidgets.QApplication.instance().quit()
+
+    # Reposition toasts when window moves/resizes
+    def resizeEvent(self, ev):
+        super().resizeEvent(ev)
+        if hasattr(self, "toasts"):
+            self.toasts._reposition()
+    def moveEvent(self, ev):
+        super().moveEvent(ev)
+        if hasattr(self, "toasts"):
+            self.toasts._reposition()

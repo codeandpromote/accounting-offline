@@ -115,7 +115,8 @@ class CashBookPage(QtWidgets.QWidget):
              self.e_mode.currentText(), self.e_section.currentText(),
              amt, "NONE", amt, self.e_sub.text().strip(), "ADMIN", int(time.time())))
         db.log("ADMIN", "CREATE", "voucher", "", {"type": vtype, "amount": amt})
-        QtWidgets.QMessageBox.information(self, "Saved", "Entry recorded.")
+        if hasattr(self.main, "toasts"):
+            self.main.toasts.show(f"Cash entry saved ({vtype.replace('_',' ')}) · {amt:,.2f}", "success")
         self.e_amount.setValue(0); self.e_sub.clear(); self.e_ref.clear()
         self._reload_day()
 

@@ -16,6 +16,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from app import database, security, seed_data
 from app.ui.login import LoginDialog
 from app.ui.mainwindow import MainWindow
+from app.ui import theme
 
 
 def _fatal(parent, title, msg):
@@ -27,10 +28,7 @@ def main() -> int:
     QtCore.QCoreApplication.setOrganizationName("PendriveAccounts")
 
     app = QtWidgets.QApplication(sys.argv)
-    app.setStyle("Fusion")
-    pal = app.palette()
-    pal.setColor(QtGui.QPalette.Window, QtGui.QColor("#f5f7fa"))
-    app.setPalette(pal)
+    theme.apply(app)
 
     # Login / first-run
     dlg = LoginDialog()
