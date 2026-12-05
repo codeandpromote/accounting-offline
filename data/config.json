@@ -1,0 +1,11 @@
+{
+  "initialized": true,
+  "volume_serial": "DEV-1B6052959376FB4E",
+  "db_salt": "5d079448fb44355f464dd0f6438f38df",
+  "pw_salt": "85f57414fca05319119187ce424791ea",
+  "pin_salt": "e2b7081751ffb8c858b8f605d80e373f",
+  "pw_hash": "d3b4edd4f8982bc769170fee248700d08ecd78b9e9cee82c2fdfaf1eda9c4715",
+  "pin_hash": "f3011da70597f9d0cb3ca3ce09e6ad3ccd257805ba6b1d67a83e2782168296fb",
+  "idle_minutes": 10,
+  "created_at": 1796465380
+}
