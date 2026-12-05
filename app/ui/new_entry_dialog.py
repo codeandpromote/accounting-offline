@@ -202,10 +202,15 @@ class NewEntryDialog(QtWidgets.QDialog):
 
         self.party = party_combo.make_party_combo(include_direct_row=True)
         self.party.setMinimumHeight(34)
+        party_add = party_combo.add_party_button(self.party, default_type="DEBTOR", parent=self)
+        party_add.setMinimumHeight(34)
+        party_host = QtWidgets.QWidget()
+        _ph = QtWidgets.QHBoxLayout(party_host); _ph.setContentsMargins(0,0,0,0); _ph.setSpacing(6)
+        _ph.addWidget(self.party, 1); _ph.addWidget(party_add, 0)
         self.mode  = QtWidgets.QComboBox()
         self.mode.addItems(["Cash", "HDFC", "Cheque", "Party RTGS", "NEFT/UPI"])
         self.mode.setMinimumHeight(34)
-        _add_row(1, "Party (Customer / Supplier)", self.party, "Payment Mode", self.mode)
+        _add_row(1, "Party (Customer / Supplier)", party_host, "Payment Mode", self.mode)
 
         self.ref   = QtWidgets.QLineEdit(); self.ref.setPlaceholderText("e.g. INV-104"); self.ref.setMinimumHeight(34)
         self.narr  = QtWidgets.QLineEdit(); self.narr.setPlaceholderText("Details of entry…"); self.narr.setMinimumHeight(34)

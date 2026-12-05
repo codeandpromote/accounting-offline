@@ -138,6 +138,96 @@ def resolve_or_prompt(cb: QtWidgets.QComboBox,
     return new_id
 
 
+def add_party_button(cb: QtWidgets.QComboBox,
+                     default_type: str = "DEBTOR",
+                     parent: Optional[QtWidgets.QWidget] = None) -> QtWidgets.QPushButton:
+    """Return a `+ Add` button that opens a small dialog to create a new party
+    and selects it in `cb` on success. Use next to every party combo."""
+    btn = QtWidgets.QPushButton("＋ Add")
+    btn.setToolTip("Add a new party (shared across all companies)")
+    btn.setMaximumWidth(80)
+
+    def _open():
+        dlg = QtWidgets.QDialog(parent or cb.window())
+        dlg.setWindowTitle("Add new party")
+        f = QtWidgets.QFormLayout(dlg)
+        e_name = QtWidgets.QLineEdit()
+        e_name.setPlaceholderText("Party / party name")
+        # Pre-fill with whatever the user had typed in the combo.
+        typed = cb.currentText().strip()
+        if typed and cb.currentData() is None:
+            e_name.setText(typed)
+        e_type = QtWidgets.QComboBox()
+        e_type.addItems(["DEBTOR", "CREDITOR", "BOTH"])
+        idx = e_type.findText(default_type.upper())
+        if idx >= 0:
+            e_type.setCurrentIndex(idx)
+        e_alias = QtWidgets.QLineEdit(); e_alias.setPlaceholderText("Short name (optional)")
+        e_phone = QtWidgets.QLineEdit(); e_phone.setPlaceholderText("Phone (optional)")
+        e_gstin = QtWidgets.QLineEdit(); e_gstin.setPlaceholderText("GSTIN (optional)")
+        e_cd    = QtWidgets.QSpinBox(); e_cd.setRange(0, 365); e_cd.setValue(15)
+        f.addRow("Name*",         e_name)
+        f.addRow("Type*",         e_type)
+        f.addRow("Alias",         e_alias)
+        f.addRow("Phone",         e_phone)
+        f.addRow("GSTIN",         e_gstin)
+        f.addRow("Credit days",   e_cd)
+        bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok |
+                                        QtWidgets.QDialogButtonBox.Cancel)
+        f.addRow(bb)
+        bb.accepted.connect(dlg.accept); bb.rejected.connect(dlg.reject)
+        e_name.setFocus()
+        if dlg.exec() != QtWidgets.QDialog.Accepted:
+            return
+        name = e_name.text().strip()
+        if not name:
+            QtWidgets.QMessageBox.warning(parent, "Name required",
+                                          "Party name cannot be blank.")
+            return
+        hit = _find_by_name(name, include_inactive=True)
+        if hit is not None:
+            existing_id, active = hit
+            if not active:
+                database.current().execute(
+                    "UPDATE parties SET is_active=1 WHERE party_id=?", (existing_id,))
+            QtWidgets.QMessageBox.information(
+                parent, "Already exists",
+                f"'{name}' is already in the party list — selected it for you.")
+            reload_parties(cb, include_direct_row=cb.itemData(0) is None)
+            i = cb.findData(existing_id)
+            if i >= 0: cb.setCurrentIndex(i)
+            return
+        cur = database.current().execute(
+            "INSERT INTO parties(party_name, alias_name, party_type, gstin, phone, "
+            "                    default_credit_days, is_active) "
+            "VALUES(?, ?, ?, ?, ?, ?, 1)",
+            (name, e_alias.text().strip() or None, e_type.currentText(),
+             e_gstin.text().strip() or None, e_phone.text().strip() or None,
+             e_cd.value()))
+        new_id = cur.lastrowid
+        reload_parties(cb, include_direct_row=cb.itemData(0) is None)
+        i = cb.findData(new_id)
+        if i >= 0: cb.setCurrentIndex(i)
+
+    btn.clicked.connect(_open)
+    return btn
+
+
+def make_party_row(include_direct_row: bool = False,
+                   default_type: str = "DEBTOR",
+                   parent: Optional[QtWidgets.QWidget] = None
+                   ) -> tuple[QtWidgets.QWidget, QtWidgets.QComboBox]:
+    """Return (container, combo) — the container packs the party combo and
+    an inline ＋ Add button side-by-side. Drop the container into a form
+    row and keep the combo for `resolve_or_prompt()` on save."""
+    cb = make_party_combo(include_direct_row=include_direct_row)
+    btn = add_party_button(cb, default_type=default_type, parent=parent)
+    host = QtWidgets.QWidget()
+    h = QtWidgets.QHBoxLayout(host); h.setContentsMargins(0,0,0,0); h.setSpacing(6)
+    h.addWidget(cb, 1); h.addWidget(btn, 0)
+    return host, cb
+
+
 def _text_matches_id(text: str, pid: int) -> bool:
     row = database.current().fetchone(
         "SELECT party_name FROM parties WHERE party_id=?", (pid,))

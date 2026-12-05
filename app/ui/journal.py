@@ -92,7 +92,14 @@ class JournalPage(QtWidgets.QWidget):
         drcr.setMinimumHeight(32)
         self.tbl.setCellWidget(i, 0, drcr)
         party = party_combo.make_party_combo(include_direct_row=False)
-        self.tbl.setCellWidget(i, 1, party)
+        _add_btn = party_combo.add_party_button(party, default_type="DEBTOR", parent=self)
+        _add_btn.setText("＋")
+        _add_btn.setMaximumWidth(34)
+        _host = QtWidgets.QWidget()
+        _hl = QtWidgets.QHBoxLayout(_host); _hl.setContentsMargins(0,0,0,0); _hl.setSpacing(2)
+        _hl.addWidget(party, 1); _hl.addWidget(_add_btn, 0)
+        _host.party = party  # keep handle for save-side lookup
+        self.tbl.setCellWidget(i, 1, _host)
         self.tbl.setItem(i, 2, QtWidgets.QTableWidgetItem(""))
         for col in (3, 4):
             it = QtWidgets.QTableWidgetItem("0")
@@ -125,7 +132,8 @@ class JournalPage(QtWidgets.QWidget):
             d = self._row_amount(r, 3); c = self._row_amount(r, 4)
             if d == 0 and c == 0: continue
             drcr_w: QtWidgets.QComboBox = self.tbl.cellWidget(r, 0)  # type: ignore
-            party_w: QtWidgets.QComboBox = self.tbl.cellWidget(r, 1)  # type: ignore
+            host_w = self.tbl.cellWidget(r, 1)
+            party_w: QtWidgets.QComboBox = getattr(host_w, "party", host_w)  # type: ignore
             party_id = party_combo.resolve_or_prompt(
                 party_w, default_type="RA_OTHER", parent=self, allow_empty=True)
             rows.append({
