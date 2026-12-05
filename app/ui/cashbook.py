@@ -51,6 +51,10 @@ class CashBookPage(QtWidgets.QWidget):
         self.btn_save.setShortcut("Ctrl+S")
         self.btn_save.clicked.connect(self._save_entry)
         f.addRow(self.btn_save)
+        self.btn_repeat = QtWidgets.QPushButton("Repeat last entry (Ctrl+R)")
+        self.btn_repeat.setShortcut("Ctrl+R")
+        self.btn_repeat.clicked.connect(self._repeat_last)
+        f.addRow(self.btn_repeat)
 
         self._reload_combos()
 
@@ -96,10 +100,17 @@ class CashBookPage(QtWidgets.QWidget):
             self.e_party.addItem(r["party_name"], r["party_id"])
 
     def _save_entry(self):
+        from .. import session
         db = database.current()
         amt = self.e_amount.value()
         if amt <= 0:
             QtWidgets.QMessageBox.warning(self, "Amount", "Enter an amount > 0"); return
+        # Future-date guard
+        if self.e_date.date() > QtCore.QDate.currentDate():
+            ok = QtWidgets.QMessageBox.question(self, "Future date",
+                "The voucher date is in the future. Save anyway?",
+                QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No, QtWidgets.QMessageBox.No)
+            if ok != QtWidgets.QMessageBox.Yes: return
         is_in = self.e_flow.currentIndex() == 0
         vtype = "CASH_IN" if is_in else "CASH_OUT"
         party_name = self.e_party.currentText().strip()
@@ -120,12 +131,45 @@ class CashBookPage(QtWidgets.QWidget):
              self.e_date.date().toString("yyyy-MM-dd"),
              vtype, self.e_ref.text().strip(), party_id,
              self.e_mode.currentText(), self.e_section.currentText(),
-             amt, "NONE", amt, self.e_sub.text().strip(), "ADMIN", int(time.time())))
-        db.log("ADMIN", "CREATE", "voucher", "", {"type": vtype, "amount": amt})
+             amt, "NONE", amt, self.e_sub.text().strip(), session.user(), int(time.time())))
+        db.log(session.user(), "CREATE", "voucher", "", {"type": vtype, "amount": amt})
         if hasattr(self.main, "toasts"):
             self.main.toasts.show(f"Cash entry saved ({vtype.replace('_',' ')}) · {amt:,.2f}", "success")
         self.e_amount.setValue(0); self.e_sub.clear(); self.e_ref.clear()
         self._reload_day()
+
+    def _repeat_last(self):
+        """Pre-fill the form with the fields of the most recent Cash Book
+        voucher posted by the current session user (or any user if none)."""
+        from .. import session
+        db = database.current()
+        r = db.fetchone(
+            "SELECT v.voucher_type, v.payment_mode, v.sub_section, v.gross_amount, "
+            "       v.company_id, v.party_id, v.narration "
+            "FROM vouchers v WHERE v.voucher_type IN ('CASH_IN','CASH_OUT') "
+            "AND v.created_by=? ORDER BY v.voucher_id DESC LIMIT 1", (session.user(),))
+        if r is None:
+            r = db.fetchone(
+                "SELECT voucher_type, payment_mode, sub_section, gross_amount, "
+                "       company_id, party_id, narration FROM vouchers "
+                "WHERE voucher_type IN ('CASH_IN','CASH_OUT') "
+                "ORDER BY voucher_id DESC LIMIT 1")
+        if r is None:
+            QtWidgets.QMessageBox.information(self, "Nothing to repeat",
+                "No previous Cash Book entry found."); return
+        self.e_flow.setCurrentIndex(0 if r["voucher_type"] == "CASH_IN" else 1)
+        i = self.e_company.findData(r["company_id"])
+        if i >= 0: self.e_company.setCurrentIndex(i)
+        i = self.e_mode.findText(r["payment_mode"] or "")
+        if i >= 0: self.e_mode.setCurrentIndex(i)
+        i = self.e_section.findText(r["sub_section"] or "")
+        if i >= 0: self.e_section.setCurrentIndex(i)
+        i = self.e_party.findData(r["party_id"])
+        if i >= 0: self.e_party.setCurrentIndex(i)
+        self.e_amount.setValue(float(r["gross_amount"] or 0))
+        self.e_sub.setText(r["narration"] or "")
+        self.e_date.setDate(QtCore.QDate.currentDate())
+        self.e_ref.clear()
 
     def _reload_day(self):
         db = database.current()

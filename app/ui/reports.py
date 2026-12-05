@@ -56,11 +56,35 @@ class ReportsPage(QtWidgets.QWidget):
         wrap = QtWidgets.QWidget(); lay = QtWidgets.QVBoxLayout(wrap); lay.setContentsMargins(0,0,0,0)
         lay.addWidget(table, 1)
         btns = QtWidgets.QHBoxLayout()
+        b_csv = QtWidgets.QPushButton(f"Export {title} as CSV")
+        b_csv.clicked.connect(lambda: self._export_fs_csv(kind, title))
         b_pdf = QtWidgets.QPushButton(f"Export {title} as PDF")
         b_pdf.clicked.connect(lambda: self._export_fs_pdf(kind, title))
-        btns.addStretch(1); btns.addWidget(b_pdf)
+        btns.addStretch(1); btns.addWidget(b_csv); btns.addWidget(b_pdf)
         lay.addLayout(btns)
         return wrap
+
+    def _fs_rows(self, kind):
+        cid = self.fs_company.currentData()
+        fd  = self.fs_from.date().toString("yyyy-MM-dd")
+        td  = self.fs_to.date().toString("yyyy-MM-dd")
+        if kind == "tb": return (["Head","Debit","Credit"], rep.trial_balance(cid, fd, td), (1,2), fd, td)
+        if kind == "pl": return (["Head","Amount"],          rep.profit_and_loss(cid, fd, td), (1,), fd, td)
+        if kind == "bs": return (["Head","Amount"],          rep.balance_sheet(cid, fd, td),   (1,), fd, td)
+        return (["Party","Current","1-30","31-60","61-90",">90","Total"],
+                rep.aging(cid, td), (1,2,3,4,5,6), fd, td)
+
+    def _export_fs_csv(self, kind, title):
+        import csv
+        path, _ = QtWidgets.QFileDialog.getSaveFileName(self, "Save CSV", f"{kind}.csv", "CSV (*.csv)")
+        if not path: return
+        headers, rows, _, _, _ = self._fs_rows(kind)
+        with open(path, "w", newline="", encoding="utf-8") as fh:
+            w = csv.writer(fh)
+            w.writerow(headers)
+            for r in rows:
+                w.writerow(["" if v is None else v for v in r])
+        QtWidgets.QMessageBox.information(self, "Saved", path)
 
     def _make_table(self, cols):
         t = QtWidgets.QTableWidget(0, len(cols))
@@ -160,6 +184,8 @@ class ReportsPage(QtWidgets.QWidget):
         f.addRow("To",           self.d_to)
         f.addRow("Company (opt)", self.cb_company)
         f.addRow("Party (opt)",   self.cb_party)
+        hint = QtWidgets.QLabel("<small>Need a per-operator breakdown? Open <b>Vouchers</b> — it filters by Posted by.</small>")
+        f.addRow("", hint)
         v.addLayout(f)
         btns = QtWidgets.QHBoxLayout()
         bx = QtWidgets.QPushButton("Export Excel"); bx.clicked.connect(self._export_xlsx); btns.addWidget(bx)

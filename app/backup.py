@@ -81,6 +81,9 @@ def create_backup(password: str, tag: str = "manual") -> str:
                        time.strftime(f"accounting-{tag}-%Y%m%d-%H%M%S.enc"))
     with open(out, "wb") as f:
         f.write(MAGIC + salt + nonce + volume_seed + ct)
+    # Housekeeping: keep the backups folder bounded.
+    try: prune_backups(keep_latest=20)
+    except Exception: pass
     return out
 
 
@@ -161,6 +164,20 @@ def _write_restored(plaintext: bytes, apply_in_place: bool) -> str:
         with open(pending, "wb") as f:
             f.write(plaintext)
         return pending
+
+
+def prune_backups(keep_latest: int = 20) -> int:
+    """Delete all but the newest `keep_latest` backup files. Pendrives are
+    small; unlimited backups fill them up. Returns the number of files
+    removed."""
+    rows = list_backups()
+    removed = 0
+    for row in rows[keep_latest:]:
+        try:
+            os.remove(row["path"]); removed += 1
+        except OSError:
+            pass
+    return removed
 
 
 def list_backups() -> list[dict]:

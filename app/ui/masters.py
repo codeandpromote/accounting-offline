@@ -6,6 +6,13 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from .. import database, security, paths, debug as _debug, backup as _bak
 
 
+_GSTIN_RE = __import__("re").compile(r"^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z][Z][0-9A-Z]$")
+
+
+def _valid_gstin(g: str) -> bool:
+    return bool(_GSTIN_RE.match(g))
+
+
 class _TableAdmin(QtWidgets.QWidget):
     """Reusable CRUD mini-admin for a list of columns."""
     def __init__(self, title, columns, select_sql, insert_sql, update_sql,
@@ -201,14 +208,26 @@ class MastersPage(QtWidgets.QWidget):
             w["phone"]      = QtWidgets.QLineEdit()
             w["default_credit_days"] = QtWidgets.QSpinBox(); w["default_credit_days"].setRange(0, 365); w["default_credit_days"].setValue(15)
             w["state_code"] = QtWidgets.QLineEdit(); w["state_code"].setPlaceholderText("GST state code, e.g. 19"); w["state_code"].setMaxLength(2)
+            w["contact_name"] = QtWidgets.QLineEdit(); w["contact_name"].setPlaceholderText("Contact person")
+            w["email"] = QtWidgets.QLineEdit(); w["email"].setPlaceholderText("email@example.com")
+            w["notes"] = QtWidgets.QPlainTextEdit(); w["notes"].setFixedHeight(80)
+            w["notes"].setPlaceholderText("Internal notes / payment history / reminder flags")
             for k, label in [("party_name","Name"),("alias_name","Alias / Care-of"),
                              ("party_type","Type"),("address","Address"),
-                             ("gstin","GSTIN"),("state_code","GST state code"),("phone","Phone"),("default_credit_days","Default credit days")]:
+                             ("gstin","GSTIN"),("state_code","GST state code"),
+                             ("contact_name","Contact person"),("phone","Phone"),("email","Email"),
+                             ("default_credit_days","Default credit days"),("notes","Notes")]:
                 f.addRow(label, w[k])
         def extract(w):
+            gstin = w["gstin"].text().strip().upper()
+            # GSTIN format: 15 chars, digits/letters, state_code first 2 digits
+            if gstin and not _valid_gstin(gstin):
+                QtWidgets.QMessageBox.warning(None, "Invalid GSTIN",
+                    f"'{gstin}' does not look like a valid 15-character GSTIN. Saving anyway.")
             return [w["party_name"].text(), w["alias_name"].text(), w["party_type"].currentText(),
-                    w["address"].text(), w["gstin"].text(), w["phone"].text(),
-                    w["default_credit_days"].value(), w["state_code"].text().strip()]
+                    w["address"].text(), gstin, w["phone"].text(),
+                    w["default_credit_days"].value(), w["state_code"].text().strip(),
+                    w["contact_name"].text(), w["email"].text(), w["notes"].toPlainText()]
         def on_select(pid, w):
             r = database.current().fetchone("SELECT * FROM parties WHERE party_id=?", (pid,))
             if not r: return
@@ -220,11 +239,14 @@ class MastersPage(QtWidgets.QWidget):
             w["phone"].setText(r["phone"] or "")
             w["default_credit_days"].setValue(r["default_credit_days"] or 15)
             w["state_code"].setText((r["state_code"] if "state_code" in r else "") or "")
+            w["contact_name"].setText((r["contact_name"] if "contact_name" in r else "") or "")
+            w["email"].setText((r["email"] if "email" in r else "") or "")
+            w["notes"].setPlainText((r["notes"] if "notes" in r else "") or "")
         return _TableAdmin(
             "Parties", cols,
             "SELECT * FROM parties ORDER BY party_name",
-            "INSERT INTO parties(party_name,alias_name,party_type,address,gstin,phone,default_credit_days,is_active,state_code) VALUES(?,?,?,?,?,?,?,1,?)",
-            "UPDATE parties SET party_name=?,alias_name=?,party_type=?,address=?,gstin=?,phone=?,default_credit_days=?,state_code=? WHERE party_id=?",
+            "INSERT INTO parties(party_name,alias_name,party_type,address,gstin,phone,default_credit_days,is_active,state_code,contact_name,email,notes) VALUES(?,?,?,?,?,?,?,1,?,?,?,?)",
+            "UPDATE parties SET party_name=?,alias_name=?,party_type=?,address=?,gstin=?,phone=?,default_credit_days=?,state_code=?,contact_name=?,email=?,notes=? WHERE party_id=?",
             build, extract, on_select)
 
     # ---- bank accounts ----
@@ -464,6 +486,8 @@ class MastersPage(QtWidgets.QWidget):
             stamp = _dt.datetime.now().strftime("%Y%m%d-%H%M%S")
             dest = os.path.join(paths.backups_dir(), f"pre-{tag}-{stamp}.db.enc")
             shutil.copyfile(src, dest)
+            try: _bak.prune_backups(keep_latest=20)
+            except Exception: pass
             return dest
         except Exception:
             return None
@@ -740,10 +764,27 @@ class MastersPage(QtWidgets.QWidget):
         row = QtWidgets.QHBoxLayout()
         b = QtWidgets.QPushButton("Refresh"); b.clicked.connect(reload); row.addWidget(b)
         bx = QtWidgets.QPushButton("Export CSV"); bx.clicked.connect(self._export_audit_csv); row.addWidget(bx)
+        bp = QtWidgets.QPushButton("Export PDF"); bp.clicked.connect(self._export_audit_pdf); row.addWidget(bp)
         row.addStretch(1)
         v.addLayout(row)
         QtCore.QTimer.singleShot(0, reload)
         return w
+
+    def _export_audit_pdf(self):
+        from ..exports import pdf_export
+        path, _ = QtWidgets.QFileDialog.getSaveFileName(self, "Export audit log", "audit_log.pdf", "PDF (*.pdf)")
+        if not path: return
+        rows = database.current().fetchall("SELECT * FROM audit_logs ORDER BY log_id DESC LIMIT 2000")
+        data_rows = [
+            (time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(r["timestamp"])),
+             r["username"] or "", r["action"], r["entity_type"] or "",
+             str(r["entity_id"] or ""), (r["details_json"] or "")[:60])
+            for r in rows
+        ]
+        pdf_export.export_financial_pdf(path, "Audit Log",
+            ["Time", "User", "Action", "Entity", "ID", "Details"],
+            data_rows, "", "", money_cols=())
+        QtWidgets.QMessageBox.information(self, "Exported", path)
 
     def _export_audit_csv(self):
         import csv

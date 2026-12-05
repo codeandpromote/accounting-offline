@@ -13,6 +13,8 @@ from .ledger import LedgerPage
 from .debtors import DebtorsPage
 from .reports import ReportsPage
 from .masters import MastersPage
+from .bank_register import BankRegisterPage
+from .vouchers_browser import VouchersBrowserPage
 from .theme import TOKENS
 from .toast import ToastStack
 
@@ -30,6 +32,8 @@ NAV_SECTIONS = [
     ("REPORTS & VIEWS", [
         ("📘", "Ledger",          4),
         ("📑", "Sundry Debtors",  5),
+        ("🏦", "Bank Register",   8),
+        ("🧾", "Vouchers",        9),
         ("📤", "Reports & Exports",6),
     ]),
     ("ADMIN", [
@@ -213,8 +217,14 @@ class MainWindow(QtWidgets.QMainWindow):
         self.debtors   = DebtorsPage(self)
         self.reports   = ReportsPage(self)
         self.masters   = MastersPage(self)
+        self.bank_reg  = BankRegisterPage(self)
+        self.vouchers  = VouchersBrowserPage(self)
+        # Order must match NAV_SECTIONS page-index values:
+        # 0=Dashboard 1=Cash 2=Sales 3=Journal 4=Ledger 5=Debtors
+        # 6=Reports 7=Masters 8=BankRegister 9=Vouchers
         for p in (self.dashboard, self.cashbook, self.sales, self.journal,
-                  self.ledger, self.debtors, self.reports, self.masters):
+                  self.ledger, self.debtors, self.reports, self.masters,
+                  self.bank_reg, self.vouchers):
             self.stack.addWidget(p)
 
         central = QtWidgets.QWidget(); central.setObjectName("centralHost")
@@ -241,7 +251,8 @@ class MainWindow(QtWidgets.QMainWindow):
     def _on_filters_changed(self):
         f = self.current_filters()
         for p in (self.dashboard, self.cashbook, self.sales, self.journal,
-                  self.ledger, self.debtors, self.reports):
+                  self.ledger, self.debtors, self.reports, self.bank_reg,
+                  self.vouchers):
             if hasattr(p, "refresh"):
                 try:
                     p.refresh(f)
@@ -276,8 +287,14 @@ class MainWindow(QtWidgets.QMainWindow):
             db = database.current(); db.close()
             new_db = database.DB(dlg.result_key.hex()); new_db.open()
             database.set_current(new_db)
+            # Re-apply whichever identity the user signed in as this time
+            session.set_user(getattr(dlg, "login_username", "ADMIN"),
+                             getattr(dlg, "login_role", "ADMIN"),
+                             getattr(dlg, "login_user_id", None))
+            self.user_btn.setText(f"👤  {session.user()}")
+            self._rebuild_sidebar_for_role()
             self.show(); self._reset_idle()
-            self.toasts.show("Unlocked", "success", ms=1500)
+            self.toasts.show(f"Unlocked as {session.user()}", "success", ms=1500)
         else:
             QtWidgets.QApplication.instance().quit()
 

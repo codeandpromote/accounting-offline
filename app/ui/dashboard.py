@@ -277,7 +277,7 @@ class DashboardPage(QtWidgets.QWidget):
         t.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
         t.setShowGrid(False)
         t.setSortingEnabled(True)
-        t.setMinimumHeight(220)
+        t.setMinimumHeight(320)
         return t
 
     def _wrap_table(self, title, tbl):
@@ -407,7 +407,7 @@ class DashboardPage(QtWidgets.QWidget):
         recent = db.fetchall(
             "SELECT v.voucher_date, p.party_name, v.voucher_type, v.gross_amount "
             "FROM vouchers v LEFT JOIN parties p ON p.party_id=v.party_id "
-            "ORDER BY v.created_at DESC LIMIT 12")
+            "ORDER BY v.created_at DESC LIMIT 50")
         self._fill_table(self.tbl_recent,
             [(iso_to_display(r["voucher_date"]), r["party_name"] or "",
               r["voucher_type"], fmt_amt(r["gross_amount"])) for r in recent])

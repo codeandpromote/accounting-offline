@@ -61,12 +61,15 @@ class SalesReceiptsPage(QtWidgets.QWidget):
         # before the receipt tab has been built without crashing.
         self.s_company = self.s_party = None
         self.r_company = self.r_party = None
+        self.p_company = self.p_party = None
         self._cgst = self._sgst = self._igst = 0.0
+        self._pcgst = self._psgst = self._pigst = 0.0
         tabs = QtWidgets.QTabWidget()
         tabs.addTab(self._build_sales_tab(), "Sales Entry")
         tabs.addTab(self._build_receipt_tab(), "Money Received (Receipt)")
+        tabs.addTab(self._build_purchase_tab(), "Purchase Entry")
         v = QtWidgets.QVBoxLayout(self); v.addWidget(tabs)
-        # Populate both tabs' combos once, after both are constructed.
+        # Populate all tabs' combos once, after all are constructed.
         self._reload_combos()
 
     # ---------- Sales ----------
@@ -145,13 +148,13 @@ class SalesReceiptsPage(QtWidgets.QWidget):
         companies = db.fetchall("SELECT company_id, short_code FROM companies WHERE is_active=1")
         parties   = db.fetchall("SELECT party_id, party_name FROM parties ORDER BY party_name")
         banks     = db.fetchall("SELECT account_name FROM bank_accounts WHERE is_active=1 ORDER BY account_name")
-        for attr in ("s_company", "r_company"):
+        for attr in ("s_company", "r_company", "p_company"):
             cb = getattr(self, attr, None)
             if cb is None: continue
             cb.clear()
             for r in companies:
                 cb.addItem(r["short_code"], r["company_id"])
-        for attr in ("s_party", "r_party"):
+        for attr in ("s_party", "r_party", "p_party"):
             cb = getattr(self, attr, None)
             if cb is None: continue
             cb.clear()
@@ -255,9 +258,18 @@ class SalesReceiptsPage(QtWidgets.QWidget):
         top.addRow("Settlement discount", self.r_disc)
         layout.addLayout(top)
 
+        srch = QtWidgets.QHBoxLayout()
+        srch.addWidget(QtWidgets.QLabel("Filter bills:"))
+        self.alloc_q = QtWidgets.QLineEdit(); self.alloc_q.setPlaceholderText("by ref no. or date…"); self.alloc_q.setClearButtonEnabled(True)
+        self.alloc_q.setMinimumWidth(240)
+        self.alloc_q.textChanged.connect(self._filter_allocations)
+        srch.addWidget(self.alloc_q); srch.addStretch(1)
+        layout.addLayout(srch)
+
         self.alloc = QtWidgets.QTableWidget(0, 7)
         self.alloc.setHorizontalHeaderLabels(["Bill date","Ref","Opening","Pending","Due","Allocate Cash","Allocate Discount"])
         self.alloc.horizontalHeader().setStretchLastSection(True)
+        self.alloc.setSortingEnabled(True); self.alloc.setAlternatingRowColors(True)
         layout.addWidget(self.alloc, 1)
 
         self.r_party.currentIndexChanged.connect(self._load_bills_for_party)
@@ -269,6 +281,17 @@ class SalesReceiptsPage(QtWidgets.QWidget):
         btns.addStretch(1); btns.addWidget(self.btn_autoalloc); btns.addWidget(self.btn_save_r)
         layout.addLayout(btns)
         return w
+
+    def _filter_allocations(self, text: str):
+        q = (text or "").strip().lower()
+        for i in range(self.alloc.rowCount()):
+            if not q:
+                self.alloc.setRowHidden(i, False); continue
+            hit = False
+            for c in (0, 1):  # date + ref
+                it = self.alloc.item(i, c)
+                if it and q in it.text().lower(): hit = True; break
+            self.alloc.setRowHidden(i, not hit)
 
     def _load_bills_for_party(self, _idx=0):
         if not hasattr(self, "r_party"): return
@@ -364,3 +387,119 @@ class SalesReceiptsPage(QtWidgets.QWidget):
 
     def refresh(self, _f: dict):
         self._reload_combos()
+
+    # ---------- Purchase ----------
+    def _build_purchase_tab(self):
+        w = QtWidgets.QWidget(); f = QtWidgets.QFormLayout(w)
+        self.p_date = QtWidgets.QDateEdit(QtCore.QDate.currentDate()); self.p_date.setCalendarPopup(True); self.p_date.setDisplayFormat("dd-MMM-yy")
+        self.p_company = QtWidgets.QComboBox()
+        self.p_party = QtWidgets.QComboBox(); self.p_party.setEditable(True)
+        self.p_ref = QtWidgets.QLineEdit(); self.p_ref.setPlaceholderText("Vendor's bill / invoice #")
+        self.p_taxable = QtWidgets.QDoubleSpinBox(); self.p_taxable.setRange(0, 1e12); self.p_taxable.setDecimals(2); self.p_taxable.setGroupSeparatorShown(True)
+        self.p_rate = QtWidgets.QDoubleSpinBox(); self.p_rate.setRange(0, 28); self.p_rate.setDecimals(2); self.p_rate.setSuffix(" %"); self.p_rate.setValue(18.0)
+        self.p_gst_lbl = QtWidgets.QLabel("CGST 0.00  SGST 0.00  IGST 0.00  (intra-state)")
+        self.p_gross = QtWidgets.QDoubleSpinBox(); self.p_gross.setRange(0, 1e12); self.p_gross.setDecimals(2); self.p_gross.setGroupSeparatorShown(True)
+        self.p_gross.setReadOnly(True)
+        self.p_credit_days = QtWidgets.QSpinBox(); self.p_credit_days.setRange(0, 365); self.p_credit_days.setValue(30)
+        self.p_narr = QtWidgets.QLineEdit()
+
+        f.addRow("Date",           self.p_date)
+        f.addRow("Company",        self.p_company)
+        f.addRow("Vendor / Party", self.p_party)
+        f.addRow("Bill / Inv. #",  self.p_ref)
+        f.addRow("Taxable amount", self.p_taxable)
+        f.addRow("GST rate",       self.p_rate)
+        f.addRow("GST breakup (Input credit)", self.p_gst_lbl)
+        f.addRow("Bill total",     self.p_gross)
+        f.addRow("Credit days",    self.p_credit_days)
+        f.addRow("Narration",      self.p_narr)
+        self.p_taxable.valueChanged.connect(self._recalc_purchase_gst)
+        self.p_rate.valueChanged.connect(self._recalc_purchase_gst)
+        self.p_company.currentIndexChanged.connect(self._recalc_purchase_gst)
+        self.p_party.currentIndexChanged.connect(self._recalc_purchase_gst)
+
+        save = QtWidgets.QPushButton("Save Purchase (Ctrl+S)"); save.setShortcut("Ctrl+S"); save.clicked.connect(self._save_purchase)
+        f.addRow(save)
+        return w
+
+    def _recalc_purchase_gst(self, *_):
+        taxable = self.p_taxable.value()
+        rate    = self.p_rate.value()
+        cid     = self.p_company.currentData()
+        pid     = self.p_party.currentData()
+        cstate = pstate = None
+        if cid is not None:
+            row = database.current().fetchone("SELECT state_code FROM companies WHERE company_id=?", (cid,))
+            if row: cstate = (row["state_code"] or "").strip()
+        if pid is not None:
+            row = database.current().fetchone("SELECT state_code FROM parties WHERE party_id=?", (pid,))
+            if row: pstate = (row["state_code"] or "").strip()
+        inter = bool(cstate and pstate and cstate != pstate)
+        gst_amt = round(taxable * rate / 100.0, 2)
+        if inter:
+            self._pcgst = self._psgst = 0.0; self._pigst = gst_amt; label = "inter-state"
+        else:
+            self._pcgst = self._psgst = round(gst_amt / 2.0, 2); self._pigst = 0.0
+            label = "intra-state" if (cstate and pstate) else "state unknown — assumed intra"
+        self.p_gst_lbl.setText(
+            f"CGST {fmt_amt(self._pcgst)}  SGST {fmt_amt(self._psgst)}  IGST {fmt_amt(self._pigst)}  ({label})")
+        total = taxable + self._pcgst + self._psgst + self._pigst
+        self.p_gross.blockSignals(True); self.p_gross.setValue(total); self.p_gross.blockSignals(False)
+
+    def _save_purchase(self):
+        from .. import session
+        db = database.current()
+        taxable = self.p_taxable.value()
+        if taxable <= 0:
+            QtWidgets.QMessageBox.warning(self, "Amount", "Taxable amount must be > 0"); return
+        gross = self.p_gross.value()
+        party_id = self.p_party.currentData()
+        if party_id is None and self.p_party.currentText().strip():
+            cur = db.execute(
+                "INSERT INTO parties(party_name,party_type,default_credit_days,is_active) "
+                "VALUES(?, 'VENDOR', ?, 1)",
+                (self.p_party.currentText().strip(), self.p_credit_days.value()))
+            party_id = cur.lastrowid
+        comp_id = self.p_company.currentData()
+        iso = self.p_date.date().toString("yyyy-MM-dd")
+        due = self.p_date.date().addDays(self.p_credit_days.value()).toString("yyyy-MM-dd")
+        rate = self.p_rate.value()
+        label = "IGST PURCHASES" if self._pigst > 0 else "CGST+SGST PURCHASES"
+        with db.tx():
+            cur = db.execute(
+                "INSERT INTO vouchers(company_id,voucher_date,voucher_type,voucher_no,"
+                "party_id,bank_account_id,payment_mode,sub_section,gross_amount,"
+                "discount_type,discount_value,discount_amount,net_amount,due_date,"
+                "narration,created_by,created_at,taxable_amount,gst_rate,cgst,sgst,igst) "
+                "VALUES(?,?,?,?,?,NULL,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (comp_id, iso, "PURCHASE", self.p_ref.text().strip(), party_id,
+                 "", label, gross, "NONE", 0, 0, gross, due,
+                 self.p_narr.text(), session.user(), int(time.time()),
+                 taxable, rate, self._pcgst, self._psgst, self._pigst))
+            vid = cur.lastrowid
+            # Credit party (payable)
+            db.execute(
+                "INSERT INTO voucher_ledger_lines(voucher_id,company_id,entry_date,"
+                "party_id,to_by,particulars,vch_type_label,vch_no,debit,credit) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?)",
+                (vid, comp_id, iso, party_id, "By", label,
+                 "Purchase", self.p_ref.text().strip(), 0, gross))
+            for lbl, amt in (("CGST", self._pcgst), ("SGST", self._psgst), ("IGST", self._pigst)):
+                if amt > 0:
+                    db.execute(
+                        "INSERT INTO voucher_ledger_lines(voucher_id,company_id,entry_date,"
+                        "party_id,to_by,particulars,vch_type_label,vch_no,debit,credit) "
+                        "VALUES(?,?,?,?,?,?,?,?,?,?)",
+                        (vid, comp_id, iso, party_id, "To", f"GST Input — {lbl}",
+                         "Purchase", self.p_ref.text().strip(), amt, 0))
+            # Payable: open Cr bill
+            db.execute(
+                "INSERT INTO pending_bills(company_id,party_id,bill_date,ref_no,"
+                "opening_amount,pending_amount,dr_cr,due_date,status) "
+                "VALUES(?,?,?,?,?,?, 'Cr', ?, 'OPEN')",
+                (comp_id, party_id, iso, self.p_ref.text().strip(), gross, gross, due))
+            db.log(session.user(), "CREATE", "purchase", str(vid),
+                   {"amount": gross, "taxable": taxable})
+        QtWidgets.QMessageBox.information(self, "Saved", "Purchase recorded.")
+        self.p_taxable.setValue(0); self.p_ref.clear(); self.p_narr.clear()
+        self._recalc_purchase_gst()

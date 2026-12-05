@@ -48,9 +48,15 @@ def main() -> int:
         _fatal(None, "Database error", f"{e}\n\n{traceback.format_exc()}")
         return 1
 
+    # Apply session identity selected in the login dialog
+    from app import session as _sess
+    _sess.set_user(getattr(dlg, "login_username", "ADMIN"),
+                   getattr(dlg, "login_role", "ADMIN"),
+                   getattr(dlg, "login_user_id", None))
+
     # Seed on first launch (only if the DB is empty)
     try:
-        seed_data.seed_all(db, user="ADMIN")
+        seed_data.seed_all(db, user=_sess.user())
     except Exception as e:
         _fatal(None, "Seed error", f"Could not load sample data:\n{e}")
 

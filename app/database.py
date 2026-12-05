@@ -204,11 +204,16 @@ class DB:
         # --- Idempotent additive migrations (safe to run on every open) ---
         self._add_column_if_missing("companies", "state_code", "TEXT")
         self._add_column_if_missing("parties",   "state_code", "TEXT")
+        self._add_column_if_missing("parties",   "contact_name", "TEXT")
+        self._add_column_if_missing("parties",   "email", "TEXT")
+        self._add_column_if_missing("parties",   "notes", "TEXT")
         self._add_column_if_missing("vouchers",  "taxable_amount", "REAL NOT NULL DEFAULT 0")
         self._add_column_if_missing("vouchers",  "gst_rate",       "REAL NOT NULL DEFAULT 0")
         self._add_column_if_missing("vouchers",  "cgst",           "REAL NOT NULL DEFAULT 0")
         self._add_column_if_missing("vouchers",  "sgst",           "REAL NOT NULL DEFAULT 0")
         self._add_column_if_missing("vouchers",  "igst",           "REAL NOT NULL DEFAULT 0")
+        self._add_column_if_missing("vouchers",  "is_reversed",    "INTEGER NOT NULL DEFAULT 0")
+        self._add_column_if_missing("vouchers",  "reversed_by",    "INTEGER")  # voucher_id of the reversal
 
     def _add_column_if_missing(self, table: str, col: str, decl: str) -> None:
         assert self.conn is not None
