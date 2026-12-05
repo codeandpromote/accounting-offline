@@ -1,9 +1,20 @@
-"""Global '+ New Entry' modal — matches the Gemini mock-up reference.
+"""'+ New Entry' modal — matches the Gemini reference layout:
 
-Lets the user record a Money In / Out / Sale / Purchase from a single
-dialog, with a Company dropdown AND a 'Choose Company' popup that shows the
-full list and can add a new company inline, so the accountant never leaves
-the entry flow."""
+    ┌─────────────────────────────  New Transaction  [x] ─┐
+    │  Under Which Company                                 │
+    │  [ Primary Trading Co. ▾ ]   [ Choose Company ]      │
+    │                                                      │
+    │  Transaction Type                                    │
+    │  (Money In)  ( Money Out )  ( Sale )  ( Purchase )   │
+    │                                                      │
+    │  Date                      │  Amount (₹)             │
+    │  Party (Customer/Supplier) │  Payment Mode           │
+    │  Bill / Voucher No.        │  Description / Note     │
+    │                                                      │
+    │  <contextual help strip>                             │
+    │                                 [ Cancel ] [ Save ]  │
+    └──────────────────────────────────────────────────────┘
+"""
 from __future__ import annotations
 import time
 from PySide6 import QtCore, QtGui, QtWidgets
@@ -12,13 +23,30 @@ from .. import database
 from .theme import TOKENS, soft
 
 
-# (code, label, voucher_type, default section, button accent)
+# (code, label, voucher_type, default section, accent, help text)
 TX_TYPES = [
-    ("MONEY_IN",      "Money In (Receipt)",    "CASH_IN",  "MAIN CASH SHEET", TOKENS["success"]),
-    ("MONEY_OUT",     "Money Out (Payment)",   "CASH_OUT", "EXPENSES",         TOKENS["danger"]),
-    ("SALE",          "Record Sale",           "SALES",    "01.Sales",         TOKENS["primary"]),
-    ("PURCHASE",      "Record Purchase",       "PAYMENT",  "PURCHASE",         TOKENS["warning"]),
+    ("MONEY_IN",  "Money In",   "CASH_IN",  "MAIN CASH SHEET", TOKENS["success"],
+     "Money In adds to your Daily Cash Flow and reduces the selected party's Receivable balance."),
+    ("MONEY_OUT", "Money Out",  "CASH_OUT", "EXPENSES",        TOKENS["danger"],
+     "Money Out reduces your Daily Cash Flow and reduces the selected party's Payable balance."),
+    ("SALE",      "Sale",       "SALES",    "01.Sales",        TOKENS["primary"],
+     "Sale records a credit sale and increases the selected party's Receivable balance."),
+    ("PURCHASE",  "Purchase",   "PAYMENT",  "PURCHASE",        TOKENS["warning"],
+     "Purchase records a credit purchase and increases the selected party's Payable balance."),
 ]
+
+
+def _section_label(text: str) -> QtWidgets.QLabel:
+    lbl = QtWidgets.QLabel(text)
+    lbl.setStyleSheet(
+        f"color: {TOKENS['text']}; font-weight: 700; font-size: 10.5pt; margin-top: 4px;")
+    return lbl
+
+
+def _field_label(text: str) -> QtWidgets.QLabel:
+    lbl = QtWidgets.QLabel(text)
+    lbl.setStyleSheet(f"color: {TOKENS['text_muted']}; font-size: 9pt; margin-bottom: 2px;")
+    return lbl
 
 
 class CompanyPickerDialog(QtWidgets.QDialog):
@@ -26,7 +54,7 @@ class CompanyPickerDialog(QtWidgets.QDialog):
     def __init__(self, parent=None, current_id=None):
         super().__init__(parent)
         self.setWindowTitle("Choose Company")
-        self.setMinimumWidth(460)
+        self.setMinimumWidth(480)
         self.picked_company_id: int | None = current_id
 
         root = QtWidgets.QVBoxLayout(self); root.setContentsMargins(18, 16, 18, 16); root.setSpacing(10)
@@ -44,11 +72,9 @@ class CompanyPickerDialog(QtWidgets.QDialog):
         root.addWidget(self.lst, 1)
         self._reload()
 
-        # Add-inline
         add_box = QtWidgets.QFrame(); add_box.setStyleSheet(
             f"QFrame {{ background: {TOKENS['bg_subtle']}; border: 1px dashed {TOKENS['border_strong']}; "
-            f"  border-radius: 8px; }}"
-        )
+            f"  border-radius: 8px; }}")
         ah = QtWidgets.QHBoxLayout(add_box); ah.setContentsMargins(10, 8, 10, 8)
         self.new_code = QtWidgets.QLineEdit(); self.new_code.setPlaceholderText("Short code (e.g. TPPL)")
         self.new_code.setMaximumWidth(140)
@@ -102,89 +128,114 @@ class CompanyPickerDialog(QtWidgets.QDialog):
 
 
 class NewEntryDialog(QtWidgets.QDialog):
-    """Single global modal used by the top-bar '+ New Entry' button and by
-    the dashboard quick-action pills."""
-
-    def __init__(self, parent=None, initial_type: str = "MONEY_IN", preselected_company: int | None = None):
+    def __init__(self, parent=None, initial_type: str = "MONEY_IN",
+                 preselected_company: int | None = None):
         super().__init__(parent)
         self.setWindowTitle("New Transaction")
-        self.setMinimumWidth(720)
+        self.setMinimumWidth(760)
+        self.setWindowFlags(self.windowFlags() | QtCore.Qt.WindowCloseButtonHint)
         self._company_id = preselected_company
 
-        root = QtWidgets.QVBoxLayout(self); root.setContentsMargins(22, 20, 22, 20); root.setSpacing(14)
+        root = QtWidgets.QVBoxLayout(self); root.setContentsMargins(24, 20, 24, 20); root.setSpacing(14)
 
-        # Header + type pills
-        root.addWidget(QtWidgets.QLabel(f"<div style='font-size:16pt;font-weight:700;color:{TOKENS['text']}'>"
-                                         "New Transaction</div>"
-                                         f"<div style='color:{TOKENS['text_muted']}'>Pick a type, choose the "
-                                         "company, fill in the details.</div>"))
+        # ----- Header with title + X -----
+        header = QtWidgets.QHBoxLayout()
+        title = QtWidgets.QLabel(
+            f"<div style='font-size:16pt;font-weight:700;color:{TOKENS['text']}'>New Transaction</div>")
+        title.setTextFormat(QtCore.Qt.RichText)
+        header.addWidget(title); header.addStretch(1)
+        close = QtWidgets.QPushButton("✕"); close.setFlat(True); close.setFixedSize(30, 30)
+        close.setStyleSheet(f"QPushButton {{ color: {TOKENS['text_muted']}; font-size: 14pt; border: none; }}"
+                            f"QPushButton:hover {{ color: {TOKENS['text']}; }}")
+        close.clicked.connect(self.reject)
+        header.addWidget(close)
+        root.addLayout(header)
 
-        pills = QtWidgets.QHBoxLayout(); pills.setSpacing(8)
+        # ----- Section 1: Under Which Company -----
+        root.addWidget(_section_label("Under Which Company"))
+        comp_row = QtWidgets.QHBoxLayout(); comp_row.setSpacing(10)
+        self.company_combo = QtWidgets.QComboBox(); self.company_combo.setMinimumHeight(36)
+        comp_row.addWidget(self.company_combo, 1)
+        choose_btn = QtWidgets.QPushButton("Choose Company"); choose_btn.setMinimumHeight(36)
+        choose_btn.clicked.connect(self._open_company_picker)
+        comp_row.addWidget(choose_btn)
+        root.addLayout(comp_row)
+
+        # ----- Section 2: Transaction Type pills -----
+        root.addWidget(_section_label("Transaction Type"))
+        pills = QtWidgets.QHBoxLayout(); pills.setSpacing(10)
         self._pill_group = QtWidgets.QButtonGroup(self); self._pill_group.setExclusive(True)
         self._pills: dict[str, QtWidgets.QPushButton] = {}
-        for code, label, _vt, _sec, accent in TX_TYPES:
-            b = QtWidgets.QPushButton(label); b.setCheckable(True)
-            b.setMinimumHeight(38)
+        for code, label, _vt, _sec, accent, _help in TX_TYPES:
+            b = QtWidgets.QPushButton(label); b.setCheckable(True); b.setMinimumHeight(40)
             b.setStyleSheet(
-                f"QPushButton {{ background: {TOKENS['bg_elev']}; color: {accent}; "
-                f"  border: 1px solid {accent}; border-radius: 8px; padding: 6px 14px; font-weight: 600; }} "
-                f"QPushButton:checked {{ background: {accent}; color: #ffffff; }}"
-            )
+                f"QPushButton {{ background: {TOKENS['bg_elev']}; color: {TOKENS['text_muted']}; "
+                f"  border: 1px solid {TOKENS['border']}; border-radius: 8px; "
+                f"  padding: 8px 20px; font-weight: 600; }} "
+                f"QPushButton:hover  {{ border: 1px solid {accent}; color: {accent}; }} "
+                f"QPushButton:checked{{ background: {soft(accent, 0.14)}; color: {accent}; "
+                f"  border: 1px solid {accent}; }}")
             self._pill_group.addButton(b)
             self._pills[code] = b
-            pills.addWidget(b)
-        pills.addStretch(1)
+            b.toggled.connect(self._refresh_help)
+            pills.addWidget(b, 1)
         root.addLayout(pills)
 
-        # Company selector row (the key Gemini feature)
-        comp_box = QtWidgets.QFrame(); comp_box.setStyleSheet(
-            f"QFrame {{ background: {TOKENS['bg_subtle']}; border: 1px solid {TOKENS['border']}; "
-            f"  border-radius: 10px; }}"
-        )
-        ch = QtWidgets.QHBoxLayout(comp_box); ch.setContentsMargins(12, 10, 12, 10)
-        ch.addWidget(QtWidgets.QLabel("<b>COMPANY</b>"))
-        self.company_combo = QtWidgets.QComboBox(); self.company_combo.setMinimumWidth(220)
-        ch.addWidget(self.company_combo, 1)
-        choose_btn = QtWidgets.QPushButton("⚙  Choose Company")
-        choose_btn.setStyleSheet(
-            f"QPushButton {{ background: {TOKENS['bg_elev']}; border: 1px solid {TOKENS['border_strong']}; "
-            f"  border-radius: 8px; padding: 6px 12px; }}"
-            f"QPushButton:hover {{ background: {TOKENS['primary_soft']}; border-color: {TOKENS['primary']}; "
-            f"  color: {TOKENS['primary']}; }}"
-        )
-        choose_btn.clicked.connect(self._open_company_picker)
-        ch.addWidget(choose_btn)
-        root.addWidget(comp_box)
+        # ----- Section 3: 2-column form grid -----
+        form_frame = QtWidgets.QFrame()
+        grid = QtWidgets.QGridLayout(form_frame); grid.setHorizontalSpacing(16); grid.setVerticalSpacing(8)
+        grid.setContentsMargins(0, 8, 0, 0)
 
-        # Form
-        form = QtWidgets.QFormLayout(); form.setSpacing(10)
-        self.date = QtWidgets.QDateEdit(QtCore.QDate.currentDate()); self.date.setCalendarPopup(True); self.date.setDisplayFormat("dd-MMM-yy")
-        self.party = QtWidgets.QComboBox(); self.party.setEditable(True)
-        self.ref   = QtWidgets.QLineEdit(); self.ref.setPlaceholderText("Voucher / Invoice / Cheque no.")
-        self.amount= QtWidgets.QDoubleSpinBox(); self.amount.setRange(0, 1e12); self.amount.setDecimals(2); self.amount.setGroupSeparatorShown(True)
-        self.mode  = QtWidgets.QComboBox(); self.mode.addItems(["CASH", "HDFC", "CHEQUE", "PARTY RTGS", "NEFT/UPI"])
-        self.narr  = QtWidgets.QLineEdit(); self.narr.setPlaceholderText("Narration / remarks")
-        form.addRow("Date",            self.date)
-        form.addRow("Party / head",    self.party)
-        form.addRow("Ref. no.",        self.ref)
-        form.addRow("Mode",            self.mode)
-        form.addRow("Amount ₹",        self.amount)
-        form.addRow("Narration",       self.narr)
-        root.addLayout(form)
+        def _add_row(r: int, l1: str, w1: QtWidgets.QWidget, l2: str, w2: QtWidgets.QWidget):
+            grid.addWidget(_field_label(l1), 2*r,     0)
+            grid.addWidget(w1,               2*r + 1, 0)
+            grid.addWidget(_field_label(l2), 2*r,     1)
+            grid.addWidget(w2,               2*r + 1, 1)
 
-        # Buttons
-        btns = QtWidgets.QHBoxLayout()
+        self.date   = QtWidgets.QDateEdit(QtCore.QDate.currentDate())
+        self.date.setCalendarPopup(True); self.date.setDisplayFormat("dd-MMM-yy"); self.date.setMinimumHeight(34)
+        self.amount = QtWidgets.QDoubleSpinBox()
+        self.amount.setRange(0, 1e12); self.amount.setDecimals(2); self.amount.setGroupSeparatorShown(True)
+        self.amount.setMinimumHeight(34); self.amount.setPrefix("₹ ")
+        _add_row(0, "Date", self.date, "Amount (₹)", self.amount)
+
+        self.party = QtWidgets.QComboBox(); self.party.setEditable(True); self.party.setMinimumHeight(34)
+        self.mode  = QtWidgets.QComboBox()
+        self.mode.addItems(["Cash", "HDFC", "Cheque", "Party RTGS", "NEFT/UPI"])
+        self.mode.setMinimumHeight(34)
+        _add_row(1, "Party (Customer / Supplier)", self.party, "Payment Mode", self.mode)
+
+        self.ref   = QtWidgets.QLineEdit(); self.ref.setPlaceholderText("e.g. INV-104"); self.ref.setMinimumHeight(34)
+        self.narr  = QtWidgets.QLineEdit(); self.narr.setPlaceholderText("Details of entry…"); self.narr.setMinimumHeight(34)
+        _add_row(2, "Bill / Voucher No.", self.ref, "Description / Note", self.narr)
+
+        grid.setColumnStretch(0, 1); grid.setColumnStretch(1, 1)
+        root.addWidget(form_frame)
+
+        # ----- Contextual help strip -----
+        self.help_strip = QtWidgets.QLabel("")
+        self.help_strip.setWordWrap(True)
+        self.help_strip.setStyleSheet(
+            f"QLabel {{ background: {TOKENS['bg_subtle']}; color: {TOKENS['text_muted']}; "
+            f"  border: 1px solid {TOKENS['border']}; border-radius: 8px; padding: 10px 12px; "
+            f"  font-size: 9.5pt; }}")
+        root.addWidget(self.help_strip)
+
+        # ----- Buttons -----
+        bar = QtWidgets.QHBoxLayout(); bar.addStretch(1)
         cancel = QtWidgets.QPushButton("Cancel"); cancel.clicked.connect(self.reject)
         save   = QtWidgets.QPushButton("Save Entry"); save.setProperty("primary", True); save.setShortcut("Ctrl+S")
+        save.setMinimumHeight(38)
         save.clicked.connect(self._save)
-        btns.addStretch(1); btns.addWidget(cancel); btns.addWidget(save)
-        root.addLayout(btns)
+        bar.addWidget(cancel); bar.addWidget(save)
+        root.addLayout(bar)
 
         self._reload_combos()
         if initial_type in self._pills:
             self._pills[initial_type].setChecked(True)
         else:
             next(iter(self._pills.values())).setChecked(True)
+        self._refresh_help()
 
     # -------- data --------
     def _reload_combos(self):
@@ -196,7 +247,9 @@ class NewEntryDialog(QtWidgets.QDialog):
         if self._company_id is not None:
             idx = self.company_combo.findData(self._company_id)
             if idx >= 0: self.company_combo.setCurrentIndex(idx)
+
         self.party.clear()
+        self.party.addItem("— Direct / No party —", None)
         for r in db.fetchall("SELECT party_id, party_name FROM parties ORDER BY party_name"):
             self.party.addItem(r["party_name"], r["party_id"])
 
@@ -206,17 +259,21 @@ class NewEntryDialog(QtWidgets.QDialog):
             self._company_id = dlg.picked_company_id
             self._reload_combos()
 
-    def _current_type(self) -> tuple[str, str, str]:
-        for code, label, vtype, section, _ in TX_TYPES:
+    def _current_type(self) -> tuple[str, str, str, str]:
+        for code, _label, vtype, section, _accent, help_text in TX_TYPES:
             if self._pills[code].isChecked():
-                return code, vtype, section
-        return TX_TYPES[0][0], TX_TYPES[0][2], TX_TYPES[0][3]
+                return code, vtype, section, help_text
+        return TX_TYPES[0][0], TX_TYPES[0][2], TX_TYPES[0][3], TX_TYPES[0][5]
+
+    def _refresh_help(self):
+        _, _, _, help_text = self._current_type()
+        self.help_strip.setText(help_text)
 
     def _save(self):
         amt = self.amount.value()
         if amt <= 0:
             QtWidgets.QMessageBox.warning(self, "Amount", "Enter amount > 0"); return
-        code, vtype, section = self._current_type()
+        code, vtype, section, _ = self._current_type()
         comp_id = self.company_combo.currentData()
         if comp_id is None:
             QtWidgets.QMessageBox.warning(self, "Company", "Select a company first."); return
@@ -224,7 +281,7 @@ class NewEntryDialog(QtWidgets.QDialog):
         db = database.current()
         party_id = self.party.currentData()
         name = self.party.currentText().strip()
-        if party_id is None and name:
+        if party_id is None and name and name != "— Direct / No party —":
             cur = db.execute(
                 "INSERT INTO parties(party_name,party_type,default_credit_days,is_active) "
                 "VALUES(?, ?, 15, 1)",
@@ -243,7 +300,6 @@ class NewEntryDialog(QtWidgets.QDialog):
                  self.mode.currentText(), section, amt, amt, self.narr.text(),
                  "ADMIN", int(time.time())))
             vid = cur.lastrowid
-            # For SALE also create a pending bill so the debtors report sees it
             if code == "SALE" and party_id is not None:
                 due = self.date.date().addDays(15).toString("yyyy-MM-dd")
                 db.execute(
