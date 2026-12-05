@@ -24,48 +24,91 @@ def _autofit(ws, widths):
         ws.column_dimensions[get_column_letter(i)].width = w
 
 
-# ---------- Debtors ----------
+# ---------- Debtors / Creditors ----------
 
-def export_debtors_xlsx(path: str, as_on_iso: str) -> None:
-    """Pending-bills report with per-party SUMIF subtotals and a grand total
-    that references the Opening/Pending Dr & Cr helper columns (H–K, hidden)."""
+def export_pending_bills_xlsx(path: str, as_on_iso: str, view: str = "debtors") -> None:
+    """Pending-bills export. `view` is one of:
+
+      - "debtors"   — only Dr bills. Columns: Date, Ref, Party, Debit Opening,
+                       Debit Pending, Due, Overdue.
+      - "creditors" — only Cr bills. Columns: Date, Ref, Party, Credit Opening,
+                       Credit Pending, Due, Overdue.
+      - "both"      — all bills, with separate Debit and Credit columns so the
+                       sides are never mixed.
+    """
     db = database.current()
-    wb = Workbook(); ws = wb.active; ws.title = "Sundry Debtors"
-    ws["A1"] = "Group: Sundry Debtors"; ws["A1"].font = _BOLD
+    view = view.lower()
+    if view not in ("debtors", "creditors", "both"):
+        view = "debtors"
+
+    wb = Workbook(); ws = wb.active
+    title = ("Sundry Debtors" if view == "debtors"
+             else "Sundry Creditors" if view == "creditors"
+             else "Debtors + Creditors")
+    ws.title = title[:31]
+    ws["A1"] = f"Group: {title}"; ws["A1"].font = _BOLD
     ws["A2"] = "Details of: Pending Bills"; ws["A2"].font = _BOLD
     ws["G1"] = f"As on {iso_to_display(as_on_iso)}"; ws["G1"].alignment = _RGT
 
-    headers = ["Date","Ref. No.","Party's Name","Opening Amount","Pending Amount",
-               "Due on","Overdue by days", "OpenDr","OpenCr","PendDr","PendCr"]
-    r = 4
-    for i, h in enumerate(headers, 1):
-        c = ws.cell(row=r, column=i, value=h); c.font=_BOLD; c.fill=_FILL_HDR; c.border=_BOX; c.alignment=_CTR
-    for col in ("H", "I", "J", "K"):
-        ws.column_dimensions[col].hidden = True
-    r += 1
-    first_data_row = r
-
+    where = "b.status<>'SETTLED'"
+    params: tuple = ()
+    if view == "debtors":
+        where += " AND b.dr_cr='Dr'"
+    elif view == "creditors":
+        where += " AND b.dr_cr='Cr'"
     rows = db.fetchall(
         "SELECT p.party_name, b.bill_date, b.ref_no, b.opening_amount, b.pending_amount, "
         "       b.dr_cr, b.due_date "
         "FROM pending_bills b JOIN parties p ON p.party_id=b.party_id "
-        "WHERE b.status<>'SETTLED' ORDER BY p.party_name, b.bill_date")
+        f"WHERE {where} ORDER BY p.party_name, b.bill_date", params)
+
+    if view == "both":
+        headers = ["Date","Ref. No.","Party's Name",
+                   "Debit Opening","Credit Opening","Debit Pending","Credit Pending",
+                   "Due on","Overdue by days"]
+        col_widths = [12, 22, 42, 18, 18, 18, 18, 12, 16]
+    elif view == "debtors":
+        headers = ["Date","Ref. No.","Party's Name",
+                   "Debit Opening","Debit Pending","Due on","Overdue by days"]
+        col_widths = [12, 22, 48, 20, 20, 12, 16]
+    else:  # creditors
+        headers = ["Date","Ref. No.","Party's Name",
+                   "Credit Opening","Credit Pending","Due on","Overdue by days"]
+        col_widths = [12, 22, 48, 20, 20, 12, 16]
+
+    r = 4
+    for i, h in enumerate(headers, 1):
+        c = ws.cell(row=r, column=i, value=h)
+        c.font=_BOLD; c.fill=_FILL_HDR; c.border=_BOX; c.alignment=_CTR
+    r += 1
+    first_data_row = r
 
     last_party = None
     party_start = None
     subtotal_rows = []
+    ncols = len(headers)
+    def _col(col1: str, col2: str) -> tuple[str, str]:
+        """Debit / Credit column letters by view."""
+        if view == "both":
+            return col1, col2
+        # single-side views only have one money column pair
+        return col1, col1
 
     def _flush_subtotal(end_row: int):
         nonlocal r
         if last_party is None or party_start is None: return
         ws.cell(row=r, column=3, value=f"Subtotal: {last_party}").font = _BOLD
-        op_dr = f"SUM(H{party_start}:H{end_row})"
-        op_cr = f"SUM(I{party_start}:I{end_row})"
-        pn_dr = f"SUM(J{party_start}:J{end_row})"
-        pn_cr = f"SUM(K{party_start}:K{end_row})"
-        ws.cell(row=r, column=4, value=f"=IF({op_dr}-{op_cr}>=0, TEXT({op_dr}-{op_cr},\"#,##0.00\")&\" Dr\", TEXT({op_cr}-{op_dr},\"#,##0.00\")&\" Cr\")")
-        ws.cell(row=r, column=5, value=f"=IF({pn_dr}-{pn_cr}>=0, TEXT({pn_dr}-{pn_cr},\"#,##0.00\")&\" Dr\", TEXT({pn_cr}-{pn_dr},\"#,##0.00\")&\" Cr\")")
-        for col in range(1, 8):
+        if view == "both":
+            for col in (4, 5, 6, 7):
+                letter = get_column_letter(col)
+                ws.cell(row=r, column=col,
+                        value=f"=SUM({letter}{party_start}:{letter}{end_row})").number_format = _NUM
+        else:
+            for col in (4, 5):
+                letter = get_column_letter(col)
+                ws.cell(row=r, column=col,
+                        value=f"=SUM({letter}{party_start}:{letter}{end_row})").number_format = _NUM
+        for col in range(1, ncols + 1):
             ws.cell(row=r, column=col).fill = PatternFill("solid", fgColor="f4f8fb")
             ws.cell(row=r, column=col).border = _BOX
         subtotal_rows.append(r)
@@ -79,36 +122,57 @@ def export_debtors_xlsx(path: str, as_on_iso: str) -> None:
             r += 1
             party_start = r
             last_party = row["party_name"]
+
         ws.cell(row=r, column=1, value=iso_to_display(row["bill_date"]))
         ws.cell(row=r, column=2, value=row["ref_no"] or "")
-        ws.cell(row=r, column=4, value=f"{row['opening_amount']:,.2f} {row['dr_cr']}").alignment = _RGT
-        ws.cell(row=r, column=5, value=f"{row['pending_amount']:,.2f} {row['dr_cr']}").alignment = _RGT
-        ws.cell(row=r, column=6, value=iso_to_display(row["due_date"]))
         od = overdue_days(row["due_date"], as_on_iso) if row["dr_cr"] == "Dr" else 0
-        ws.cell(row=r, column=7, value=od if od > 0 else "")
-        ws.cell(row=r, column=8, value=row["opening_amount"] if row["dr_cr"] == "Dr" else 0).number_format = _NUM
-        ws.cell(row=r, column=9, value=row["opening_amount"] if row["dr_cr"] == "Cr" else 0).number_format = _NUM
-        ws.cell(row=r, column=10, value=row["pending_amount"] if row["dr_cr"] == "Dr" else 0).number_format = _NUM
-        ws.cell(row=r, column=11, value=row["pending_amount"] if row["dr_cr"] == "Cr" else 0).number_format = _NUM
+
+        if view == "both":
+            # Debit cells stay 0 for Cr bills and vice-versa so SUM() stays honest.
+            ws.cell(row=r, column=4, value=row["opening_amount"] if row["dr_cr"]=="Dr" else 0).number_format = _NUM
+            ws.cell(row=r, column=5, value=row["opening_amount"] if row["dr_cr"]=="Cr" else 0).number_format = _NUM
+            ws.cell(row=r, column=6, value=row["pending_amount"] if row["dr_cr"]=="Dr" else 0).number_format = _NUM
+            ws.cell(row=r, column=7, value=row["pending_amount"] if row["dr_cr"]=="Cr" else 0).number_format = _NUM
+            ws.cell(row=r, column=8, value=iso_to_display(row["due_date"]))
+            ws.cell(row=r, column=9, value=od if od > 0 else "")
+        else:
+            ws.cell(row=r, column=4, value=row["opening_amount"]).number_format = _NUM
+            ws.cell(row=r, column=5, value=row["pending_amount"]).number_format = _NUM
+            ws.cell(row=r, column=6, value=iso_to_display(row["due_date"]))
+            ws.cell(row=r, column=7, value=od if od > 0 else "")
         r += 1
     _flush_subtotal(r - 1)
 
     last_data_row = r - 1
     ws.cell(row=r, column=3, value="Grand Total").font = _BOLD
-    gop_dr = f"SUM(H{first_data_row}:H{last_data_row})"
-    gop_cr = f"SUM(I{first_data_row}:I{last_data_row})"
-    gpn_dr = f"SUM(J{first_data_row}:J{last_data_row})"
-    gpn_cr = f"SUM(K{first_data_row}:K{last_data_row})"
-    ws.cell(row=r, column=4, value=f"=IF({gop_dr}-{gop_cr}>=0, TEXT({gop_dr}-{gop_cr},\"#,##0.00\")&\" Dr\", TEXT({gop_cr}-{gop_dr},\"#,##0.00\")&\" Cr\")")
-    ws.cell(row=r, column=5, value=f"=IF({gpn_dr}-{gpn_cr}>=0, TEXT({gpn_dr}-{gpn_cr},\"#,##0.00\")&\" Dr\", TEXT({gpn_cr}-{gpn_dr},\"#,##0.00\")&\" Cr\")")
-    for col in range(1, 8):
+    if view == "both":
+        for col in (4, 5, 6, 7):
+            letter = get_column_letter(col)
+            ws.cell(row=r, column=col,
+                    value=f"=SUM({letter}{first_data_row}:{letter}{last_data_row})").number_format = _NUM
+    else:
+        for col in (4, 5):
+            letter = get_column_letter(col)
+            ws.cell(row=r, column=col,
+                    value=f"=SUM({letter}{first_data_row}:{letter}{last_data_row})").number_format = _NUM
+    for col in range(1, ncols + 1):
         ws.cell(row=r, column=col).fill = PatternFill("solid", fgColor="dde8f5")
         ws.cell(row=r, column=col).font = _BOLD
         ws.cell(row=r, column=col).border = _BOX
 
-    _autofit(ws, [12, 22, 48, 22, 22, 12, 16, 0, 0, 0, 0])
+    _autofit(ws, col_widths)
     ws.freeze_panes = "A5"
     wb.save(path)
+
+
+def export_debtors_xlsx(path: str, as_on_iso: str) -> None:
+    """Debtor-only pending bills (Dr column semantics)."""
+    export_pending_bills_xlsx(path, as_on_iso, view="debtors")
+
+
+def export_creditors_xlsx(path: str, as_on_iso: str) -> None:
+    """Creditor-only pending bills (Cr column semantics)."""
+    export_pending_bills_xlsx(path, as_on_iso, view="creditors")
 
 
 # ---------- Ledger ----------

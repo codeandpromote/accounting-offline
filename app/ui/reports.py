@@ -166,7 +166,9 @@ class ReportsPage(QtWidgets.QWidget):
         f = QtWidgets.QFormLayout()
         self.cb_report = QtWidgets.QComboBox()
         self.cb_report.addItems([
-            "Sundry Debtors — Pending Bills",
+            "Sundry Debtors — Pending Bills (Dr)",
+            "Sundry Creditors — Pending Bills (Cr)",
+            "Pending Bills — Both (Dr + Cr)",
             "Ledger Statement (Party)",
             "Cash Sheet (Daily)",
             "Discount Allowed — Party/Company/Combined",
@@ -213,10 +215,12 @@ class ReportsPage(QtWidgets.QWidget):
         fd = self.d_from.date().toString("yyyy-MM-dd"); td = self.d_to.date().toString("yyyy-MM-dd")
         path = self._get_path("xlsx")
         if not path: return
-        if rep_i == 0:   excel_export.export_debtors_xlsx(path, td)
-        elif rep_i == 1: excel_export.export_ledger_xlsx(path, self.cb_company.currentData() or 1,
+        if rep_i == 0:   excel_export.export_pending_bills_xlsx(path, td, view="debtors")
+        elif rep_i == 1: excel_export.export_pending_bills_xlsx(path, td, view="creditors")
+        elif rep_i == 2: excel_export.export_pending_bills_xlsx(path, td, view="both")
+        elif rep_i == 3: excel_export.export_ledger_xlsx(path, self.cb_company.currentData() or 1,
                                                          self.cb_party.currentData() or 1, fd, td)
-        elif rep_i == 2: excel_export.export_cash_sheet_xlsx(path, td)
+        elif rep_i == 4: excel_export.export_cash_sheet_xlsx(path, td)
         else:            excel_export.export_discounts_xlsx(path, fd, td, self.cb_scope.currentText())
         QtWidgets.QMessageBox.information(self, "Saved", path)
 
@@ -225,10 +229,12 @@ class ReportsPage(QtWidgets.QWidget):
         fd = self.d_from.date().toString("yyyy-MM-dd"); td = self.d_to.date().toString("yyyy-MM-dd")
         path = self._get_path("pdf")
         if not path: return
-        if rep_i == 0:   pdf_export.export_debtors_pdf(path, td)
-        elif rep_i == 1: pdf_export.export_ledger_pdf(path, self.cb_company.currentData() or 1,
+        if rep_i == 0:   pdf_export.export_pending_bills_pdf(path, td, view="debtors")
+        elif rep_i == 1: pdf_export.export_pending_bills_pdf(path, td, view="creditors")
+        elif rep_i == 2: pdf_export.export_pending_bills_pdf(path, td, view="both")
+        elif rep_i == 3: pdf_export.export_ledger_pdf(path, self.cb_company.currentData() or 1,
                                                       self.cb_party.currentData() or 1, fd, td)
-        elif rep_i == 2: pdf_export.export_cash_sheet_pdf(path, td)
+        elif rep_i == 4: pdf_export.export_cash_sheet_pdf(path, td)
         else:            pdf_export.export_discounts_pdf(path, fd, td, self.cb_scope.currentText())
         QtWidgets.QMessageBox.information(self, "Saved", path)
 

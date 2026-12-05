@@ -86,35 +86,73 @@ def export_financial_pdf(path: str, title: str, headers: list[str],
     doc.build(flow)
 
 
-# ---------- Debtors ----------
+# ---------- Debtors / Creditors ----------
 
-def export_debtors_pdf(path: str, as_on_iso: str) -> None:
+def export_pending_bills_pdf(path: str, as_on_iso: str, view: str = "debtors") -> None:
+    """Pending-bills PDF report.
+
+    `view` is "debtors", "creditors" or "both". The money columns carry
+    explicit "Debit" / "Credit" labels so the exported file matches its
+    on-screen counterpart in [DebtorsPage]."""
     db = database.current()
-    doc = _doc(path, landscape_=True, title="Sundry Debtors — Pending Bills"); flow = []
-    flow.append(Paragraph("Group: Sundry Debtors &nbsp;&nbsp; Details of: Pending Bills", _h1))
+    view = view.lower()
+    if view not in ("debtors", "creditors", "both"):
+        view = "debtors"
+    title = ("Sundry Debtors" if view == "debtors"
+             else "Sundry Creditors" if view == "creditors"
+             else "Debtors + Creditors")
+    doc = _doc(path, landscape_=True, title=f"{title} — Pending Bills"); flow = []
+    flow.append(Paragraph(f"Group: {title} &nbsp;&nbsp; Details of: Pending Bills", _h1))
     flow.append(Paragraph(f"As on {iso_to_display(as_on_iso)}", _center))
     flow.append(Spacer(1, 4*mm))
 
+    where = "b.status<>'SETTLED'"
+    if view == "debtors":
+        where += " AND b.dr_cr='Dr'"
+    elif view == "creditors":
+        where += " AND b.dr_cr='Cr'"
     rows = db.fetchall(
         "SELECT p.party_name, p.address, b.bill_date, b.ref_no, b.opening_amount, "
         "       b.pending_amount, b.dr_cr, b.due_date "
         "FROM pending_bills b JOIN parties p ON p.party_id=b.party_id "
-        "WHERE b.status<>'SETTLED' ORDER BY p.party_name, b.bill_date")
+        f"WHERE {where} ORDER BY p.party_name, b.bill_date")
 
-    headers = ["Date", "Ref. No.", "Party's Name", "Opening", "Pending", "Due on", "Overdue"]
+    if view == "both":
+        headers = ["Date", "Ref. No.", "Party's Name",
+                   "Debit Opening", "Credit Opening", "Debit Pending", "Credit Pending",
+                   "Due on", "Overdue"]
+        col_widths = [20*mm, 32*mm, 60*mm, 24*mm, 24*mm, 24*mm, 24*mm, 20*mm, 16*mm]
+    elif view == "debtors":
+        headers = ["Date", "Ref. No.", "Party's Name",
+                   "Debit Opening", "Debit Pending", "Due on", "Overdue"]
+        col_widths = [22*mm, 35*mm, 90*mm, 32*mm, 32*mm, 22*mm, 18*mm]
+    else:
+        headers = ["Date", "Ref. No.", "Party's Name",
+                   "Credit Opening", "Credit Pending", "Due on", "Overdue"]
+        col_widths = [22*mm, 35*mm, 90*mm, 32*mm, 32*mm, 22*mm, 18*mm]
+
     data = [headers]
     last_party = None
     pty_odr = pty_ocr = pty_pdr = pty_pcr = 0.0
     g_odr = g_ocr = g_pdr = g_pcr = 0.0
     sub_rows = []
+    blank_for_both = ["", "", "", "", "", "", "", "", ""]
+    blank_for_one  = ["", "", "", "", "", "", ""]
+    blank = blank_for_both if view == "both" else blank_for_one
 
     def _flush_sub():
         nonlocal pty_odr, pty_ocr, pty_pdr, pty_pcr
         if last_party is None: return
-        op = pty_odr - pty_ocr; pn = pty_pdr - pty_pcr
-        data.append(["", "", f"Subtotal: {last_party}",
-                     f"{fmt_amt(abs(op))} {'Dr' if op>=0 else 'Cr'}",
-                     f"{fmt_amt(abs(pn))} {'Dr' if pn>=0 else 'Cr'}", "", ""])
+        if view == "both":
+            data.append(["", "", f"Subtotal: {last_party}",
+                         fmt_amt(pty_odr), fmt_amt(pty_ocr),
+                         fmt_amt(pty_pdr), fmt_amt(pty_pcr), "", ""])
+        elif view == "debtors":
+            data.append(["", "", f"Subtotal: {last_party}",
+                         fmt_amt(pty_odr), fmt_amt(pty_pdr), "", ""])
+        else:
+            data.append(["", "", f"Subtotal: {last_party}",
+                         fmt_amt(pty_ocr), fmt_amt(pty_pcr), "", ""])
         sub_rows.append(len(data)-1)
         pty_odr = pty_ocr = pty_pdr = pty_pcr = 0.0
 
@@ -122,18 +160,32 @@ def export_debtors_pdf(path: str, as_on_iso: str) -> None:
         if last_party and row["party_name"] != last_party:
             _flush_sub()
         if row["party_name"] != last_party:
-            data.append(["", "", row["party_name"], "", "", "", ""])
+            data.append(["", "", row["party_name"]] + [""] * (len(headers) - 3))
             last_party = row["party_name"]
         od = overdue_days(row["due_date"], as_on_iso) if row["dr_cr"] == "Dr" else 0
-        data.append([
-            iso_to_display(row["bill_date"]),
-            row["ref_no"] or "",
-            "",
-            f"{fmt_amt(row['opening_amount'])} {row['dr_cr']}",
-            f"{fmt_amt(row['pending_amount'])} {row['dr_cr']}",
-            iso_to_display(row["due_date"]),
-            str(od) if od > 0 else "",
-        ])
+
+        if view == "both":
+            data.append([
+                iso_to_display(row["bill_date"]),
+                row["ref_no"] or "",
+                "",
+                fmt_amt(row["opening_amount"]) if row["dr_cr"] == "Dr" else "",
+                fmt_amt(row["opening_amount"]) if row["dr_cr"] == "Cr" else "",
+                fmt_amt(row["pending_amount"]) if row["dr_cr"] == "Dr" else "",
+                fmt_amt(row["pending_amount"]) if row["dr_cr"] == "Cr" else "",
+                iso_to_display(row["due_date"]),
+                str(od) if od > 0 else "",
+            ])
+        else:
+            data.append([
+                iso_to_display(row["bill_date"]),
+                row["ref_no"] or "",
+                "",
+                fmt_amt(row["opening_amount"]),
+                fmt_amt(row["pending_amount"]),
+                iso_to_display(row["due_date"]),
+                str(od) if od > 0 else "",
+            ])
         if row["dr_cr"] == "Dr":
             pty_odr += row["opening_amount"]; pty_pdr += row["pending_amount"]
             g_odr += row["opening_amount"];   g_pdr += row["pending_amount"]
@@ -142,19 +194,24 @@ def export_debtors_pdf(path: str, as_on_iso: str) -> None:
             g_ocr += row["opening_amount"];   g_pcr += row["pending_amount"]
     _flush_sub()
 
-    op = g_odr - g_ocr; pn = g_pdr - g_pcr
-    data.append(["", "", "Grand Total",
-                 f"{fmt_amt(abs(op))} {'Dr' if op>=0 else 'Cr'}",
-                 f"{fmt_amt(abs(pn))} {'Dr' if pn>=0 else 'Cr'}", "", ""])
+    if view == "both":
+        data.append(["", "", "Grand Total",
+                     fmt_amt(g_odr), fmt_amt(g_ocr),
+                     fmt_amt(g_pdr), fmt_amt(g_pcr), "", ""])
+    elif view == "debtors":
+        data.append(["", "", "Grand Total",
+                     fmt_amt(g_odr), fmt_amt(g_pdr), "", ""])
+    else:
+        data.append(["", "", "Grand Total",
+                     fmt_amt(g_ocr), fmt_amt(g_pcr), "", ""])
 
-    tbl = Table(data, colWidths=[22*mm, 35*mm, 90*mm, 32*mm, 32*mm, 22*mm, 18*mm], repeatRows=1)
+    tbl = Table(data, colWidths=col_widths, repeatRows=1)
     style = TableStyle([
         ("FONTNAME", (0,0), (-1,0), "Helvetica-Bold"),
         ("BACKGROUND", (0,0), (-1,0), colors.HexColor("#e6eef7")),
         ("FONTSIZE", (0,0), (-1,-1), 8),
         ("GRID", (0,0), (-1,-1), 0.25, colors.grey),
-        ("ALIGN", (3,0), (4,-1), "RIGHT"),
-        ("ALIGN", (6,0), (6,-1), "RIGHT"),
+        ("ALIGN", (3,0), (len(headers)-2, -1), "RIGHT"),
     ])
     for r in sub_rows:
         style.add("BACKGROUND", (0,r), (-1,r), colors.HexColor("#f4f8fb"))
@@ -164,6 +221,16 @@ def export_debtors_pdf(path: str, as_on_iso: str) -> None:
     tbl.setStyle(style)
     flow.append(tbl)
     doc.build(flow)
+
+
+def export_debtors_pdf(path: str, as_on_iso: str) -> None:
+    """Debtor-only pending bills PDF (Debit column semantics)."""
+    export_pending_bills_pdf(path, as_on_iso, view="debtors")
+
+
+def export_creditors_pdf(path: str, as_on_iso: str) -> None:
+    """Creditor-only pending bills PDF (Credit column semantics)."""
+    export_pending_bills_pdf(path, as_on_iso, view="creditors")
 
 
 # ---------- Ledger ----------

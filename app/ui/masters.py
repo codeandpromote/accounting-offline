@@ -3,6 +3,8 @@ from __future__ import annotations
 import json, os, time
 from PySide6 import QtCore, QtGui, QtWidgets
 
+import shutil
+
 from .. import database, security, paths, debug as _debug, backup as _bak
 
 
@@ -512,9 +514,15 @@ class MastersPage(QtWidgets.QWidget):
                 db.execute("DELETE FROM pending_bills")
                 db.execute("DELETE FROM voucher_ledger_lines")
                 db.execute("DELETE FROM vouchers")
+                db.execute("DELETE FROM party_opening_balances")
+                db.execute("DELETE FROM sqlite_sequence "
+                           "WHERE name IN ('vouchers','voucher_ledger_lines',"
+                           "'pending_bills','bill_allocations','party_opening_balances')")
                 db.execute("DELETE FROM app_meta WHERE key='seeded'")
             seed_data.seed_all(db, user="ADMIN")
+            db.execute("VACUUM")
             db.log("ADMIN", "RESET_SAMPLE", "database", "", {"backup": backup or ""})
+            self._refresh_all_pages()
             QtWidgets.QMessageBox.information(self, "Done",
                 f"Database reset to sample data.\n"
                 + (f"Backup saved: {backup}" if backup else ""))
@@ -542,10 +550,15 @@ class MastersPage(QtWidgets.QWidget):
                 db.execute("DELETE FROM voucher_ledger_lines")
                 db.execute("DELETE FROM vouchers")
                 db.execute("DELETE FROM party_opening_balances")
+                db.execute("DELETE FROM sqlite_sequence "
+                           "WHERE name IN ('vouchers','voucher_ledger_lines',"
+                           "'pending_bills','bill_allocations','party_opening_balances')")
                 db.execute("DELETE FROM app_meta WHERE key='seeded'")
+            db.execute("VACUUM")
             db.log("ADMIN", "FLUSH_TX", "database", "", {"backup": backup or ""})
+            self._refresh_all_pages()
             QtWidgets.QMessageBox.information(self, "Done",
-                "All transactions removed.\n"
+                "All transactions removed and UI refreshed.\n"
                 + (f"Backup saved: {backup}" if backup else ""))
         except Exception as e:
             QtWidgets.QMessageBox.critical(self, "Flush failed", str(e))
@@ -566,22 +579,61 @@ class MastersPage(QtWidgets.QWidget):
             "Type ERASE EVERYTHING to continue:")
         if not ok or text.strip().upper() != "ERASE EVERYTHING": return
         backup = self._auto_backup("flush-all")
+        # If the caller wants to keep the backup, we move it somewhere safe
+        # before scrubbing /backups/ along with everything else.
+        preserved_backup = None
+        if backup:
+            keep_dir = os.path.join(paths.app_root(), "backups-pre-flush")
+            try:
+                os.makedirs(keep_dir, exist_ok=True)
+                preserved_backup = os.path.join(keep_dir, os.path.basename(backup))
+                shutil.move(backup, preserved_backup)
+            except OSError:
+                preserved_backup = backup  # fall back to the original location
         db = database.current()
         try:
-            db.log("ADMIN", "FLUSH_ALL", "database", "", {"backup": backup or ""})
+            db.log("ADMIN", "FLUSH_ALL", "database", "",
+                   {"backup": preserved_backup or ""})
             db.close()
-            # Remove the DB file, the config, and the error log so the app
-            # restarts as if it was never set up.
-            for p in (paths.db_path(), paths.config_path(), _debug.log_path()):
-                try: os.remove(p)
-                except OSError: pass
+            # Wipe EVERY byte of app state on the pendrive — not just the
+            # three files we used to clean. Anything remaining was a bug.
+            scrub_dirs = [paths.data_dir(), paths.backups_dir(), paths.exports_dir()]
+            for d in scrub_dirs:
+                if not os.path.isdir(d):
+                    continue
+                for entry in os.listdir(d):
+                    full = os.path.join(d, entry)
+                    try:
+                        if os.path.isdir(full) and not os.path.islink(full):
+                            shutil.rmtree(full, ignore_errors=True)
+                        else:
+                            os.remove(full)
+                    except OSError:
+                        pass
+            # Also the error log sitting at the app root
+            try: os.remove(_debug.log_path())
+            except OSError: pass
             QtWidgets.QMessageBox.information(
                 self, "Database flushed",
-                f"All data erased. Backup saved to:\n{backup}\n\n"
-                "The app will now quit. Restart it to go through first-run setup again.")
+                "All data, backups, exports and UI state erased.\n"
+                + (f"A pre-flush backup was moved to:\n{preserved_backup}\n\n"
+                   if preserved_backup else "\n")
+                + "The app will now quit. Restart it to go through first-run setup again.")
             QtWidgets.QApplication.instance().quit()
         except Exception as e:
             QtWidgets.QMessageBox.critical(self, "Flush failed", str(e))
+
+    # ---------- Helpers ----------
+    def _refresh_all_pages(self):
+        """Fire the global filters pipeline on MainWindow so every open page
+        re-queries the DB. Called after reset/flush so stale rows don't linger."""
+        main = getattr(self, "main", None)
+        if main is None or not hasattr(main, "_on_filters_changed"):
+            return
+        try:
+            main._on_filters_changed()
+        except Exception:
+            pass
 
     def _open_error_log(self):
         p = _debug.log_path()

@@ -1,12 +1,16 @@
-"""Sundry Debtors — pending bills with aging buckets, status badges and
-an aging summary strip across the top."""
+"""Sundry Debtors / Creditors — pending bills with aging buckets, status
+badges and a top strip of aging summary tiles.
+
+Table layout is tabular and scannable: no "party header" filler rows,
+party name on every bill line, subtotal rows at each party boundary.
+Debit and Credit columns are distinct; the amount sits in exactly one
+side column so the semantics match the exported file."""
 from __future__ import annotations
-from datetime import date
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from .. import database
-from ..exports.excel_export import export_debtors_xlsx
-from ..exports.pdf_export import export_debtors_pdf
+from ..exports.excel_export import export_pending_bills_xlsx
+from ..exports.pdf_export import export_pending_bills_pdf
 from .common import fmt_amt, iso_to_display, overdue_days
 from .theme import TOKENS, soft
 
@@ -21,7 +25,7 @@ _AGING_BUCKETS = [
 
 
 class StatBadge(QtWidgets.QFrame):
-    """Small coloured pill showing an aging bucket count + total."""
+    """Coloured pill showing an aging bucket count + total."""
     def __init__(self, label: str, color: str):
         super().__init__()
         self.setStyleSheet(
@@ -46,11 +50,32 @@ class DebtorsPage(QtWidgets.QWidget):
     def __init__(self, main):
         super().__init__()
         self.main = main
+        self._view = "debtors"   # "debtors" | "creditors" | "both"
+        self._filter_cid = None
+
         root = QtWidgets.QVBoxLayout(self); root.setContentsMargins(22, 18, 22, 22); root.setSpacing(14)
 
-        root.addWidget(QtWidgets.QLabel(
-            f"<div style='font-size:20pt;font-weight:700;color:{TOKENS['text']}'>Sundry Debtors</div>"
-            f"<div style='color:{TOKENS['text_muted']}'>Pending bills with aging analysis</div>"))
+        self.header_lbl = QtWidgets.QLabel()
+        self.header_lbl.setTextFormat(QtCore.Qt.RichText)
+        root.addWidget(self.header_lbl)
+
+        # View switch
+        switch_row = QtWidgets.QHBoxLayout(); switch_row.setSpacing(8)
+        self.btn_grp = QtWidgets.QButtonGroup(self); self.btn_grp.setExclusive(True)
+        for code, label in [("debtors", "Debtors (Dr)"),
+                            ("creditors", "Creditors (Cr)"),
+                            ("both", "Both")]:
+            b = QtWidgets.QPushButton(label); b.setCheckable(True)
+            b.setMinimumHeight(30); b.setProperty("view_code", code)
+            b.setStyleSheet(
+                f"QPushButton {{ background: {TOKENS['bg_elev']}; color: {TOKENS['text_muted']}; "
+                f"  border: 1px solid {TOKENS['border']}; border-radius: 6px; padding: 4px 14px; font-weight: 600; }}"
+                f"QPushButton:checked {{ background: {soft(TOKENS['primary'], 0.14)}; "
+                f"  color: {TOKENS['primary']}; border-color: {TOKENS['primary']}; }}")
+            b.toggled.connect(lambda checked, c=code: checked and self._set_view(c))
+            self.btn_grp.addButton(b); switch_row.addWidget(b)
+        switch_row.addStretch(1)
+        root.addLayout(switch_row)
 
         # Aging strip
         strip = QtWidgets.QHBoxLayout(); strip.setSpacing(12)
@@ -67,11 +92,9 @@ class DebtorsPage(QtWidgets.QWidget):
         top.addWidget(QtWidgets.QLabel("  Min overdue (days)"))
         self.min_over = QtWidgets.QSpinBox(); self.min_over.setRange(0, 9999); self.min_over.setValue(0); self.min_over.setMaximumWidth(90)
         top.addWidget(self.min_over)
-        top.addWidget(QtWidgets.QLabel("  Balance"))
-        self.cb_type = QtWidgets.QComboBox(); self.cb_type.addItems(["All", "Dr only", "Cr only"])
-        top.addWidget(self.cb_type)
         top.addWidget(QtWidgets.QLabel("  Search"))
-        self.q = QtWidgets.QLineEdit(); self.q.setPlaceholderText("Party name…"); self.q.setMinimumWidth(220); self.q.setClearButtonEnabled(True)
+        self.q = QtWidgets.QLineEdit(); self.q.setPlaceholderText("Party name…")
+        self.q.setMinimumWidth(220); self.q.setClearButtonEnabled(True)
         top.addWidget(self.q)
         btn = QtWidgets.QPushButton("Refresh"); btn.setProperty("primary", True); btn.clicked.connect(self._reload); top.addWidget(btn)
         bx = QtWidgets.QPushButton("Excel"); bx.clicked.connect(self._export_x); top.addWidget(bx)
@@ -81,107 +104,157 @@ class DebtorsPage(QtWidgets.QWidget):
         self.q.returnPressed.connect(self._reload)
 
         self.tbl = QtWidgets.QTableWidget(0, 8)
-        self.tbl.setHorizontalHeaderLabels(["Date","Ref No.","Party","Opening","Pending","Due on","Overdue","Status"])
-        self.tbl.horizontalHeader().setStretchLastSection(True)
-        self.tbl.setAlternatingRowColors(True)
+        self.tbl.setHorizontalHeaderLabels(
+            ["Date","Ref No.","Party","Debit","Credit","Due On","Overdue","Status"])
+        hh = self.tbl.horizontalHeader()
+        hh.setMinimumSectionSize(80)
+        hh.setSectionResizeMode(0, QtWidgets.QHeaderView.ResizeToContents)
+        hh.setSectionResizeMode(1, QtWidgets.QHeaderView.ResizeToContents)
+        hh.setSectionResizeMode(2, QtWidgets.QHeaderView.Stretch)
+        hh.setSectionResizeMode(3, QtWidgets.QHeaderView.ResizeToContents)
+        hh.setSectionResizeMode(4, QtWidgets.QHeaderView.ResizeToContents)
+        hh.setSectionResizeMode(5, QtWidgets.QHeaderView.ResizeToContents)
+        hh.setSectionResizeMode(6, QtWidgets.QHeaderView.ResizeToContents)
+        hh.setSectionResizeMode(7, QtWidgets.QHeaderView.ResizeToContents)
+        self.tbl.setColumnWidth(2, 260)
+        self.tbl.setColumnWidth(3, 140)
+        self.tbl.setColumnWidth(4, 140)
+        self.tbl.verticalHeader().setDefaultSectionSize(30)
         self.tbl.verticalHeader().setVisible(False)
-        self.tbl.setShowGrid(False)
+        self.tbl.setAlternatingRowColors(True)
+        self.tbl.setShowGrid(True)
+        self.tbl.setWordWrap(False)
         self.tbl.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
         self.tbl.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
+        self.tbl.setTextElideMode(QtCore.Qt.ElideRight)
         root.addWidget(self.tbl, 1)
 
         self.footer = QtWidgets.QLabel("")
         self.footer.setStyleSheet(f"color: {TOKENS['text']}; font-weight:600; padding: 6px;")
+        self.footer.setTextFormat(QtCore.Qt.RichText)
         root.addWidget(self.footer)
 
-        self._filter_cid = None
+        # Default to Debtors
+        for b in self.btn_grp.buttons():
+            if b.property("view_code") == "debtors":
+                b.setChecked(True); break
+
+        self._update_header()
         QtCore.QTimer.singleShot(0, self._reload)
 
+    # --------------- view switching ---------------
+    def _set_view(self, view: str):
+        if view == self._view:
+            return
+        self._view = view
+        self._update_header()
+        self._reload()
+
+    def _update_header(self):
+        title = {"debtors": "Sundry Debtors",
+                 "creditors": "Sundry Creditors",
+                 "both": "Debtors + Creditors"}[self._view]
+        sub   = {"debtors":   "Pending receivables with aging analysis",
+                 "creditors": "Pending payables with aging analysis",
+                 "both":      "All pending bills with aging analysis"}[self._view]
+        self.header_lbl.setText(
+            f"<div style='font-size:20pt;font-weight:700;color:{TOKENS['text']}'>{title}</div>"
+            f"<div style='color:{TOKENS['text_muted']}'>{sub}</div>")
+
+    # --------------- helpers ---------------
     def _badge_for(self, od: int, dc: str) -> tuple[str, str]:
-        """Returns (text, hex color) for a bill's status badge."""
-        if dc == "Cr":
+        if dc == "Cr" and self._view != "creditors":
             return ("Advance", TOKENS["info"])
         for name, lo, hi, color in _AGING_BUCKETS:
             if lo <= od <= hi:
                 return (name if od == 0 else f"{od} days", color)
         return ("—", TOKENS["text_muted"])
 
+    def _subtotal_item(self, text: str) -> QtWidgets.QTableWidgetItem:
+        it = QtWidgets.QTableWidgetItem(text)
+        it.setBackground(QtGui.QColor(TOKENS["bg_subtle"]))
+        it.setFont(QtGui.QFont(TOKENS["font_family"].split(",")[0].strip(), 9, QtGui.QFont.Bold))
+        return it
+
+    def _amt_item(self, amount: float, align_right: bool = True, subtotal: bool = False) -> QtWidgets.QTableWidgetItem:
+        it = QtWidgets.QTableWidgetItem()
+        # Store numeric so the column sorts correctly if sorting is enabled.
+        it.setData(QtCore.Qt.DisplayRole, float(amount))
+        it.setText(fmt_amt(amount) if amount else "")
+        if align_right:
+            it.setTextAlignment(QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
+        if subtotal:
+            it.setBackground(QtGui.QColor(TOKENS["bg_subtle"]))
+            it.setFont(QtGui.QFont(TOKENS["font_family"].split(",")[0].strip(), 9, QtGui.QFont.Bold))
+        return it
+
+    # --------------- main reload ---------------
     def _reload(self):
         db = database.current()
         as_on = self.d_as_on.date().toString("yyyy-MM-dd")
         min_over = self.min_over.value()
-        type_sel = self.cb_type.currentIndex()
         q = self.q.text().strip().lower()
 
         where = ["b.status <> 'SETTLED'"]
         params: list = []
-        if type_sel == 1: where.append("b.dr_cr = 'Dr'")
-        elif type_sel == 2: where.append("b.dr_cr = 'Cr'")
+        if self._view == "debtors":   where.append("b.dr_cr = 'Dr'")
+        elif self._view == "creditors": where.append("b.dr_cr = 'Cr'")
         if self._filter_cid is not None:
             where.append("b.company_id = ?"); params.append(self._filter_cid)
         rows = db.fetchall(
-            "SELECT p.party_name, p.address, b.bill_date, b.ref_no, b.opening_amount, "
+            "SELECT p.party_name, b.bill_date, b.ref_no, b.opening_amount, "
             "       b.pending_amount, b.dr_cr, b.due_date "
             "FROM pending_bills b JOIN parties p ON p.party_id=b.party_id "
             "WHERE " + " AND ".join(where) +
             " ORDER BY p.party_name, b.bill_date", tuple(params))
 
-        # Aging totals
+        if q:
+            rows = [r for r in rows if q in r["party_name"].lower()]
+
+        # Aging totals for the top strip (Dr-side only, which is what aging
+        # analysis traditionally means; for creditors it mirrors the payables
+        # side).
         bucket_tot = [0.0] * len(_AGING_BUCKETS)
         bucket_cnt = [0] * len(_AGING_BUCKETS)
 
         self.tbl.setRowCount(0)
         last_party = None
-        pty_odr = pty_ocr = pty_pdr = pty_pcr = 0.0
-        g_odr = g_ocr = g_pdr = g_pcr = 0.0
-        shown_rows = []
-
-        # Filter by query first (keep party grouping)
-        if q:
-            rows = [r for r in rows if q in r["party_name"].lower()]
+        pty_dr_op = pty_cr_op = pty_dr_pn = pty_cr_pn = 0.0
+        g_dr_op = g_cr_op = g_dr_pn = g_cr_pn = 0.0
+        count_rows = 0
 
         def flush_subtotal():
-            nonlocal pty_odr, pty_ocr, pty_pdr, pty_pcr
+            nonlocal pty_dr_op, pty_cr_op, pty_dr_pn, pty_cr_pn
             if last_party is None: return
             i = self.tbl.rowCount(); self.tbl.insertRow(i)
-            it = QtWidgets.QTableWidgetItem(f"Subtotal: {last_party}")
-            it.setBackground(QtGui.QColor(TOKENS["bg_subtle"]))
-            it.setFont(QtGui.QFont(TOKENS["font_family"].split(",")[0].strip(), 9, QtGui.QFont.Bold))
-            self.tbl.setItem(i, 2, it)
-            op = pty_odr - pty_ocr; pn = pty_pdr - pty_pcr
-            op_cell = QtWidgets.QTableWidgetItem(f"{fmt_amt(abs(op))} {'Dr' if op>=0 else 'Cr'}")
-            pn_cell = QtWidgets.QTableWidgetItem(f"{fmt_amt(abs(pn))} {'Dr' if pn>=0 else 'Cr'}")
-            for c in (op_cell, pn_cell):
-                c.setBackground(QtGui.QColor(TOKENS["bg_subtle"]))
-                c.setTextAlignment(QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
-            self.tbl.setItem(i, 3, op_cell); self.tbl.setItem(i, 4, pn_cell)
-            pty_odr = pty_ocr = pty_pdr = pty_pcr = 0.0
+            # Fill every cell so the subtotal row reads as a clear band.
+            self.tbl.setItem(i, 0, self._subtotal_item(""))
+            self.tbl.setItem(i, 1, self._subtotal_item(""))
+            self.tbl.setItem(i, 2, self._subtotal_item(f"Subtotal: {last_party}"))
+            # Debit column = pending Dr; Credit column = pending Cr
+            self.tbl.setItem(i, 3, self._amt_item(pty_dr_pn, subtotal=True))
+            self.tbl.setItem(i, 4, self._amt_item(pty_cr_pn, subtotal=True))
+            self.tbl.setItem(i, 5, self._subtotal_item(""))
+            self.tbl.setItem(i, 6, self._subtotal_item(""))
+            self.tbl.setItem(i, 7, self._subtotal_item(""))
+            pty_dr_op = pty_cr_op = pty_dr_pn = pty_cr_pn = 0.0
 
         for r in rows:
             od = overdue_days(r["due_date"], as_on) if r["dr_cr"] == "Dr" else 0
-            if od < min_over and min_over > 0:
+            if min_over > 0 and od < min_over:
                 continue
             if last_party and r["party_name"] != last_party:
                 flush_subtotal()
-            if r["party_name"] != last_party:
-                # party header row
-                i = self.tbl.rowCount(); self.tbl.insertRow(i)
-                nm = QtWidgets.QTableWidgetItem(f"  {r['party_name']}")
-                nm.setFont(QtGui.QFont(TOKENS["font_family"].split(",")[0].strip(), 10, QtGui.QFont.Bold))
-                nm.setForeground(QtGui.QBrush(QtGui.QColor(TOKENS["primary"])))
-                self.tbl.setItem(i, 2, nm)
-                last_party = r["party_name"]
+            last_party = r["party_name"]
 
             i = self.tbl.rowCount(); self.tbl.insertRow(i)
             self.tbl.setItem(i, 0, QtWidgets.QTableWidgetItem(iso_to_display(r["bill_date"])))
             self.tbl.setItem(i, 1, QtWidgets.QTableWidgetItem(r["ref_no"] or ""))
-            self.tbl.setItem(i, 2, QtWidgets.QTableWidgetItem(""))
-
-            op_it = QtWidgets.QTableWidgetItem(f"{fmt_amt(r['opening_amount'])} {r['dr_cr']}")
-            pn_it = QtWidgets.QTableWidgetItem(f"{fmt_amt(r['pending_amount'])} {r['dr_cr']}")
-            for c in (op_it, pn_it):
-                c.setTextAlignment(QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
-            self.tbl.setItem(i, 3, op_it); self.tbl.setItem(i, 4, pn_it)
+            self.tbl.setItem(i, 2, QtWidgets.QTableWidgetItem(r["party_name"]))
+            debit = r["pending_amount"] if r["dr_cr"] == "Dr" else 0.0
+            credit = r["pending_amount"] if r["dr_cr"] == "Cr" else 0.0
+            self.tbl.setItem(i, 3, self._amt_item(debit))
+            self.tbl.setItem(i, 4, self._amt_item(credit))
             self.tbl.setItem(i, 5, QtWidgets.QTableWidgetItem(iso_to_display(r["due_date"])))
 
             od_it = QtWidgets.QTableWidgetItem(str(od) if od > 0 else "—")
@@ -194,11 +267,14 @@ class DebtorsPage(QtWidgets.QWidget):
                 f"QLabel {{ color: {color}; background: {soft(color, 0.16)}; "
                 f"  border-radius: 10px; padding: 3px 10px; font-weight: 600; font-size: 8.5pt; }}")
             lbl.setAlignment(QtCore.Qt.AlignCenter)
-            holder = QtWidgets.QWidget(); hl = QtWidgets.QHBoxLayout(holder); hl.setContentsMargins(6,2,6,2); hl.addWidget(lbl); hl.addStretch(1)
+            holder = QtWidgets.QWidget()
+            hl = QtWidgets.QHBoxLayout(holder); hl.setContentsMargins(6,2,6,2); hl.addWidget(lbl); hl.addStretch(1)
             self.tbl.setCellWidget(i, 7, holder)
 
-            # buckets
-            if r["dr_cr"] == "Dr":
+            # Buckets: debtor aging uses Dr side; creditor aging uses Cr side.
+            bucket_target = (r["dr_cr"] == "Dr" and self._view != "creditors") or \
+                            (r["dr_cr"] == "Cr" and self._view == "creditors")
+            if bucket_target:
                 for k, (_, lo, hi, _) in enumerate(_AGING_BUCKETS):
                     if lo <= od <= hi:
                         bucket_tot[k] += r["pending_amount"]
@@ -206,39 +282,56 @@ class DebtorsPage(QtWidgets.QWidget):
                         break
 
             if r["dr_cr"] == "Dr":
-                pty_odr += r["opening_amount"]; pty_pdr += r["pending_amount"]
-                g_odr += r["opening_amount"];   g_pdr += r["pending_amount"]
+                pty_dr_op += r["opening_amount"]; pty_dr_pn += r["pending_amount"]
+                g_dr_op += r["opening_amount"];   g_dr_pn += r["pending_amount"]
             else:
-                pty_ocr += r["opening_amount"]; pty_pcr += r["pending_amount"]
-                g_ocr += r["opening_amount"];   g_pcr += r["pending_amount"]
+                pty_cr_op += r["opening_amount"]; pty_cr_pn += r["pending_amount"]
+                g_cr_op += r["opening_amount"];   g_cr_pn += r["pending_amount"]
+            count_rows += 1
         flush_subtotal()
 
         for i, badge in enumerate(self.badges):
             badge.set(bucket_tot[i], bucket_cnt[i])
 
-        op = g_odr - g_ocr; pn = g_pdr - g_pcr
-        self.footer.setText(
-            f"Grand Total — Opening: <b>{fmt_amt(abs(op))} {'Dr' if op>=0 else 'Cr'}</b>   ·   "
-            f"Pending: <b>{fmt_amt(abs(pn))} {'Dr' if pn>=0 else 'Cr'}</b>")
-        self.footer.setTextFormat(QtCore.Qt.RichText)
+        # Footer: show totals on the side(s) this view cares about.
+        if self._view == "debtors":
+            self.footer.setText(
+                f"<b>{count_rows}</b> bill(s)   ·   "
+                f"Total Pending Debit: <b>{fmt_amt(g_dr_pn)}</b>")
+        elif self._view == "creditors":
+            self.footer.setText(
+                f"<b>{count_rows}</b> bill(s)   ·   "
+                f"Total Pending Credit: <b>{fmt_amt(g_cr_pn)}</b>")
+        else:
+            self.footer.setText(
+                f"<b>{count_rows}</b> bill(s)   ·   "
+                f"Debit Pending: <b>{fmt_amt(g_dr_pn)}</b>   ·   "
+                f"Credit Pending: <b>{fmt_amt(g_cr_pn)}</b>   ·   "
+                f"Net: <b>{fmt_amt(g_dr_pn - g_cr_pn)} {'Dr' if g_dr_pn>=g_cr_pn else 'Cr'}</b>")
 
-        self.tbl.resizeRowsToContents()
-
+    # --------------- exports ---------------
     def _export_x(self):
-        path, _ = QtWidgets.QFileDialog.getSaveFileName(self, "Save as Excel", "debtors.xlsx", "Excel (*.xlsx)")
+        suggested = {"debtors": "debtors.xlsx",
+                     "creditors": "creditors.xlsx",
+                     "both": "pending_bills.xlsx"}[self._view]
+        path, _ = QtWidgets.QFileDialog.getSaveFileName(self, "Save as Excel", suggested, "Excel (*.xlsx)")
         if not path: return
-        export_debtors_xlsx(path, self.d_as_on.date().toString("yyyy-MM-dd"))
+        export_pending_bills_xlsx(path, self.d_as_on.date().toString("yyyy-MM-dd"), view=self._view)
         if hasattr(self.main, "toasts"):
             self.main.toasts.show("Excel exported", "success")
 
     def _export_p(self):
-        path, _ = QtWidgets.QFileDialog.getSaveFileName(self, "Save as PDF", "debtors.pdf", "PDF (*.pdf)")
+        suggested = {"debtors": "debtors.pdf",
+                     "creditors": "creditors.pdf",
+                     "both": "pending_bills.pdf"}[self._view]
+        path, _ = QtWidgets.QFileDialog.getSaveFileName(self, "Save as PDF", suggested, "PDF (*.pdf)")
         if not path: return
-        export_debtors_pdf(path, self.d_as_on.date().toString("yyyy-MM-dd"))
+        export_pending_bills_pdf(path, self.d_as_on.date().toString("yyyy-MM-dd"), view=self._view)
         if hasattr(self.main, "toasts"):
             self.main.toasts.show("PDF exported", "success")
 
     def refresh(self, f: dict):
-        self.d_as_on.setDate(QtCore.QDate.fromString(f["to_date"], "yyyy-MM-dd"))
+        if "to_date" in f:
+            self.d_as_on.setDate(QtCore.QDate.fromString(f["to_date"], "yyyy-MM-dd"))
         self._filter_cid = f.get("company_id")
         self._reload()
